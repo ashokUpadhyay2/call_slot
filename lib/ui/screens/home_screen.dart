@@ -1,0 +1,920 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+
+import '../../app.dart';
+import '../../app_controller.dart';
+import '../../core/format.dart';
+import '../../models/member.dart';
+import '../../models/room_state.dart';
+import '../../net/client_session.dart';
+import '../../net/discovery.dart';
+import '../../net/host_session.dart';
+import '../../net/net_utils.dart';
+import '../../net/room_session.dart';
+import '../../theme/app_theme.dart';
+import '../sheets/sheets.dart';
+import '../widgets/avatar.dart';
+import '../widgets/buttons.dart';
+import '../widgets/common.dart';
+import '../widgets/glass.dart';
+import '../widgets/island.dart';
+import '../widgets/pressable.dart';
+import '../widgets/ripples.dart';
+import '../widgets/transitions.dart';
+import 'room_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  List<String> _ips = const [];
+  Timer? _ipTimer;
+  bool _creating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    AppScope.read(context).discovery.start();
+    _loadIps();
+    _ipTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadIps());
+  }
+
+  @override
+  void dispose() {
+    _ipTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadIps() async {
+    final ips = await localIPv4Addresses();
+    if (mounted && !listEquals(ips, _ips)) setState(() => _ips = ips);
+  }
+
+  Offset _centerOf(BuildContext c) {
+    final box = c.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      return MediaQuery.sizeOf(context).center(Offset.zero);
+    }
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
+
+  Offset get _dockOrigin {
+    final mq = MediaQuery.of(context);
+    return Offset(mq.size.width / 2, mq.size.height - mq.padding.bottom - 50);
+  }
+
+  void _pushRoom(RoomSession s, Offset origin) => Navigator.of(context).push(
+    DropRevealRoute(
+      origin: origin,
+      builder: (_) => RoomScreen(session: s),
+    ),
+  );
+
+  Future<void> _openDiscovered(
+    BuildContext cardContext,
+    DiscoveredRoom room,
+  ) async {
+    final app = AppScope.read(context);
+    final origin = _centerOf(cardContext);
+    final current = app.session;
+    if (current != null &&
+        current.roomId == room.id &&
+        current.status != LinkStatus.ended) {
+      // Still cut off? This card knows where the host is now.
+      if (current is ClientSession) current.updateCandidates(room.wsCandidates);
+      _pushRoom(current, origin);
+      return;
+    }
+    if (current is HostSession) {
+      final ok = await confirmGlass(
+        context,
+        title: 'End your room?',
+        message:
+            'You’re hosting “${current.state.name}”. Joining another room closes it for everyone.',
+        confirmLabel: 'End & join',
+      );
+      if (!ok || !mounted) return;
+    }
+    final s = app.joinRoom(
+      candidates: room.wsCandidates,
+      name: room.name,
+      emoji: room.emoji,
+      roomId: room.id,
+    );
+    _pushRoom(s, origin);
+  }
+
+  Future<void> _create() async {
+    final app = AppScope.read(context);
+    final current = app.session;
+    if (current is HostSession) {
+      _pushRoom(current, _dockOrigin);
+      return;
+    }
+    final r = await showGlassSheet<CreateRoomResult>(
+      context,
+      builder: (_) => const CreateRoomSheet(),
+    );
+    if (r == null || !mounted) return;
+    setState(() => _creating = true);
+    try {
+      final s = await app.hostRoom(
+        name: r.name,
+        emoji: r.emoji,
+        meetingWith: r.meetingWith,
+      );
+      if (mounted) _pushRoom(s, _dockOrigin);
+    } catch (e) {
+      Island.show(
+        rootOverlay,
+        title: 'Couldn’t start the room',
+        subtitle: '$e',
+        icon: CupertinoIcons.exclamationmark_circle_fill,
+      );
+    } finally {
+      if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  Future<void> _resume(BuildContext cardContext, RoomState room) async {
+    final origin = _centerOf(cardContext);
+    try {
+      final s = await AppScope.read(context).hostRoom(restore: room);
+      if (mounted) _pushRoom(s, origin);
+    } catch (e) {
+      Island.show(
+        rootOverlay,
+        title: 'Couldn’t resume',
+        subtitle: '$e',
+        icon: CupertinoIcons.exclamationmark_circle_fill,
+      );
+    }
+  }
+
+  Future<void> _joinByAddress() async {
+    final r = await showGlassSheet<JoinAddressResult>(
+      context,
+      builder: (_) => const JoinAddressSheet(),
+    );
+    if (r == null || !mounted) return;
+    final app = AppScope.read(context);
+    if (app.session is HostSession) {
+      final ok = await confirmGlass(
+        context,
+        title: 'End your room?',
+        message: 'Joining another room closes the one you’re hosting.',
+        confirmLabel: 'End & join',
+      );
+      if (!ok || !mounted) return;
+    }
+    final s = app.joinRoom(
+      candidates: [wsUri(r.host, r.port)],
+      name: r.host,
+      emoji: '📡',
+    );
+    _pushRoom(s, _dockOrigin);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final mq = MediaQuery.of(context);
+    final wide = mq.size.width >= 700;
+    final hPad = wide ? 36.0 : 20.0;
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          CustomScrollView(
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.only(top: mq.padding.top),
+                sliver: CupertinoSliverRefreshControl(
+                  onRefresh: () async {
+                    await app.discovery.restart();
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 900),
+                    );
+                  },
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
+                sliver: SliverToBoxAdapter(
+                  child: _Header(ips: _ips, wide: wide),
+                ),
+              ),
+              if (app.session != null)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 940),
+                        child: _CurrentRoomCard(
+                          key: ValueKey(app.session),
+                          session: app.session!,
+                          onOpen: (c) => _pushRoom(app.session!, _centerOf(c)),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else if (app.resumableRoom != null)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: _ResumeCard(
+                      room: app.resumableRoom!,
+                      onResume: (c) => _resume(c, app.resumableRoom!),
+                      onDiscard: app.discardResumable,
+                    ),
+                  ),
+                ),
+              ListenableBuilder(
+                listenable: app.discovery,
+                builder: (context, _) {
+                  final rooms = app.discovery.rooms;
+                  return SliverMainAxisGroup(
+                    slivers: [
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad + 2, 30, hPad, 14),
+                        sliver: SliverToBoxAdapter(
+                          child: SectionHeader(
+                            title: 'Rooms nearby',
+                            count: rooms.length,
+                            trailing: const _ScanningPill(),
+                          ),
+                        ),
+                      ),
+                      if (rooms.isEmpty)
+                        SliverToBoxAdapter(
+                          child: _EmptyNearby(error: app.discovery.error),
+                        )
+                      else
+                        SliverPadding(
+                          padding: EdgeInsets.symmetric(horizontal: hPad),
+                          sliver: SliverGrid(
+                            gridDelegate:
+                                const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 470,
+                                  mainAxisExtent: 200,
+                                  crossAxisSpacing: 16,
+                                  mainAxisSpacing: 16,
+                                ),
+                            delegate: SliverChildBuilderDelegate(
+                              childCount: rooms.length,
+                              (context, i) => _RoomCard(
+                                key: ValueKey(rooms[i].id),
+                                room: rooms[i],
+                                index: i,
+                                isMine:
+                                    app.session?.isHost == true &&
+                                    app.session?.roomId == rooms[i].id,
+                                isJoined: app.session?.roomId == rooms[i].id,
+                                onTap: (c) => _openDiscovered(c, rooms[i]),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              SliverToBoxAdapter(
+                child: SizedBox(height: 150 + mq.padding.bottom),
+              ),
+            ],
+          ),
+          // Floating glass dock.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, mq.padding.bottom + 14),
+              child:
+                  Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 520),
+                          child: Glass(
+                            radius: 37,
+                            blur: 30,
+                            floating: true, // rooms scroll underneath
+                            padding: const EdgeInsets.all(8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: PrimaryButton(
+                                    label: app.session is HostSession
+                                        ? 'Open my room'
+                                        : 'Create a room',
+                                    icon: app.session is HostSession
+                                        ? CupertinoIcons.arrow_up_right
+                                        : CupertinoIcons.add,
+                                    busy: _creating,
+                                    onTap: _create,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                GlassIconButton(
+                                  icon: CupertinoIcons.link,
+                                  size: 58,
+                                  onTap: _joinByAddress,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                      .animate(delay: 350.ms)
+                      .moveY(
+                        begin: 140,
+                        end: 0,
+                        duration: 850.ms,
+                        curve: Curves.easeOutBack,
+                      )
+                      .fadeIn(duration: 400.ms),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+
+class _Header extends StatelessWidget {
+  const _Header({required this.ips, required this.wide});
+  final List<String> ips;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final profile = app.profile!;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child:
+              Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        greetingFor(DateTime.now()).toUpperCase(),
+                        style: T.overline,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        profile.firstName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.largeTitle.copyWith(fontSize: wide ? 44 : 36),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          LiveDot(
+                            size: 7,
+                            color: ips.isEmpty ? Palette.pine : Palette.mint,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              ips.isEmpty
+                                  ? 'Not on a local network'
+                                  : 'On local network · ${ips.first}',
+                              style: T.caption,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  )
+                  .animate()
+                  .fadeIn(duration: 600.ms)
+                  .moveX(begin: -14, end: 0, curve: Curves.easeOutCubic),
+        ),
+        const SizedBox(width: 12),
+        Pressable(
+          onTap: () =>
+              showGlassSheet(context, builder: (_) => const ProfileSheet()),
+          pressedScale: 0.88,
+          child: Avatar(member: profile, size: 52, ring: true),
+        ).animate().scaleXY(
+          begin: 0.5,
+          end: 1,
+          duration: 900.ms,
+          curve: Curves.elasticOut,
+        ),
+      ],
+    );
+  }
+}
+
+class _ScanningPill extends StatelessWidget {
+  const _ScanningPill();
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      SizedBox.square(
+        dimension: 18,
+        child: Ripples(
+          size: 18,
+          count: 2,
+          period: const Duration(milliseconds: 1800),
+          intensity: 1.6,
+        ),
+      ),
+      const SizedBox(width: 6),
+      Text('Scanning', style: T.caption),
+    ],
+  );
+}
+
+class _EmptyNearby extends StatelessWidget {
+  const _EmptyNearby({this.error});
+  final String? error;
+
+  @override
+  Widget build(BuildContext context) =>
+      Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: Column(
+              children: [
+                Ripples(
+                  size: 240,
+                  child: Glass(
+                    radius: 46,
+                    width: 92,
+                    height: 92,
+                    highlight: true,
+                    child: const Icon(
+                      CupertinoIcons.wifi,
+                      size: 38,
+                      color: Palette.mint,
+                    ),
+                  ),
+                ),
+                Text('Looking for rooms…', style: T.headline),
+                const SizedBox(height: 6),
+                Text(
+                  error ??
+                      'Rooms that teammates create on this Wi-Fi\nshow up here automatically.',
+                  textAlign: TextAlign.center,
+                  style: T.body.copyWith(
+                    color: Palette.mint.withValues(alpha: 0.6),
+                  ),
+                ),
+              ],
+            ),
+          )
+          .animate()
+          .fadeIn(duration: 700.ms)
+          .scaleXY(begin: 0.94, end: 1, curve: Curves.easeOutCubic);
+}
+
+class _EmojiCircle extends StatelessWidget {
+  const _EmojiCircle(this.emoji, {this.size = 52});
+  final String emoji;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      gradient: const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Palette.pine, Palette.forest],
+      ),
+      border: Border.all(color: Palette.mint.withValues(alpha: 0.25)),
+      boxShadow: [
+        BoxShadow(
+          color: Palette.ink.withValues(alpha: 0.5),
+          blurRadius: 12,
+          offset: const Offset(0, 6),
+        ),
+      ],
+    ),
+    child: Text(emoji, style: TextStyle(fontSize: size * 0.5, height: 1.1)),
+  );
+}
+
+class _RoomCard extends StatelessWidget {
+  const _RoomCard({
+    super.key,
+    required this.room,
+    required this.index,
+    required this.isMine,
+    required this.isJoined,
+    required this.onTap,
+  });
+
+  final DiscoveredRoom room;
+  final int index;
+  final bool isMine;
+  final bool isJoined;
+  final void Function(BuildContext context) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final info = room.info;
+    return Builder(
+          builder: (cardContext) => Pressable(
+            onTap: () => onTap(cardContext),
+            pressedScale: 0.97,
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 400),
+              opacity: room.reachable ? 1 : 0.55,
+              child: Glass(
+                radius: 30,
+                highlight: isJoined,
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        _EmojiCircle(room.emoji),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                room.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: T.headline.copyWith(fontSize: 18),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                room.meetingWith.isEmpty
+                                    ? 'Hosted by ${room.hostName}'
+                                    : 'with ${room.meetingWith}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: T.caption,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isMine)
+                          const Tag('YOURS', filled: true)
+                        else if (isJoined)
+                          const Tag('JOINED', filled: true)
+                        else
+                          Icon(
+                            CupertinoIcons.chevron_right,
+                            color: Palette.sage.withValues(alpha: 0.8),
+                            size: 18,
+                          ),
+                      ],
+                    ),
+                    const Spacer(),
+                    _LiveStatus(room: room),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        AvatarStack(
+                          members: info?.online ?? const [],
+                          size: 28,
+                        ),
+                        const Spacer(),
+                        if (info != null)
+                          Text(
+                            info.waiting == 0
+                                ? 'No one waiting'
+                                : '${info.waiting} waiting',
+                            style: T.caption,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        )
+        .animate(delay: (90 * index).ms)
+        .fadeIn(duration: 500.ms)
+        .moveY(begin: 26, end: 0, duration: 600.ms, curve: Curves.easeOutCubic)
+        .blurXY(begin: 10, end: 0);
+  }
+}
+
+class _LiveStatus extends StatelessWidget {
+  const _LiveStatus({required this.room});
+  final DiscoveredRoom room;
+
+  @override
+  Widget build(BuildContext context) {
+    final info = room.info;
+    if (!room.reachable) {
+      return Row(
+        children: [
+          const LiveDot(size: 7, color: Palette.pine, animate: false),
+          const SizedBox(width: 8),
+          Text('Host unreachable', style: T.caption),
+        ],
+      );
+    }
+    if (info == null) {
+      return Row(
+        children: [
+          const CupertinoActivityIndicator(radius: 7, color: Palette.sage),
+          const SizedBox(width: 8),
+          Text('Checking…', style: T.caption),
+        ],
+      );
+    }
+    if (!info.busy) {
+      return Row(
+        children: [
+          const LiveDot(size: 8),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              info.nextName != null
+                  ? 'Free now · ${info.nextName!.split(' ').first} is up'
+                  : 'Free now',
+              overflow: TextOverflow.ellipsis,
+              style: T.callout.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      );
+    }
+    return TickBuilder(
+      builder: (context) {
+        final hostNow = DateTime.now().add(info.offset);
+        final planned = Duration(minutes: info.activeMinutes ?? 0);
+        final elapsed = hostNow.difference(info.activeStartedAt!);
+        final remaining = planned - elapsed;
+        final progress = planned.inSeconds == 0
+            ? 1.0
+            : (elapsed.inSeconds / planned.inSeconds).clamp(0.0, 1.0);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Avatar(
+                  member: Member(
+                    id: info.activeId ?? info.activeName!,
+                    name: info.activeName!,
+                  ),
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${info.activeName!.split(' ').first} is in',
+                    overflow: TextOverflow.ellipsis,
+                    style: T.callout.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text(
+                  remaining.isNegative
+                      ? '+${fmtCountdown(remaining)} over'
+                      : '${fmtCountdown(remaining)} left',
+                  style: T.caption.copyWith(
+                    fontFeatures: T.tabular,
+                    color: Palette.mint,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _ThinProgress(progress: progress),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ThinProgress extends StatelessWidget {
+  const _ThinProgress({required this.progress});
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 6,
+    decoration: BoxDecoration(
+      color: Palette.mint.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(3),
+    ),
+    alignment: Alignment.centerLeft,
+    child: TweenAnimationBuilder<double>(
+      tween: Tween(end: progress),
+      duration: const Duration(milliseconds: 900),
+      curve: Curves.easeOutCubic,
+      builder: (context, v, _) => FractionallySizedBox(
+        widthFactor: v,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(3),
+            gradient: const LinearGradient(
+              colors: [Palette.pine, Palette.sage, Palette.mint],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Palette.sage.withValues(alpha: 0.6),
+                blurRadius: 8,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _CurrentRoomCard extends StatelessWidget {
+  const _CurrentRoomCard({
+    super.key,
+    required this.session,
+    required this.onOpen,
+  });
+  final RoomSession session;
+  final void Function(BuildContext context) onOpen;
+
+  @override
+  Widget build(BuildContext context) =>
+      ListenableBuilder(
+            listenable: session,
+            builder: (context, _) {
+              final st = session.state;
+              final mine = st?.entryOf(session.selfId);
+              final pos = st?.positionOf(session.selfId);
+              final String subtitle;
+              if (st == null) {
+                subtitle = session.status == LinkStatus.failed
+                    ? 'Couldn’t connect — tap to retry'
+                    : 'Connecting…';
+              } else if (mine?.isActive == true) {
+                subtitle = 'You’re in session now';
+              } else if (pos != null) {
+                subtitle = pos == 1 && st.active == null
+                    ? 'It’s your turn!'
+                    : 'You’re #$pos in line';
+              } else {
+                subtitle =
+                    '${st.online.length} here · ${st.waiting.length} waiting';
+              }
+              return Builder(
+                builder: (c) => Pressable(
+                  onTap: () => onOpen(c),
+                  pressedScale: 0.97,
+                  child: Glass(
+                    radius: 30,
+                    highlight: true,
+                    padding: const EdgeInsets.fromLTRB(14, 14, 18, 14),
+                    child: Row(
+                      children: [
+                        Ripples(
+                          size: 64,
+                          count: 3,
+                          child: _EmojiCircle(session.displayEmoji, size: 44),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Tag(
+                                    session.isHost ? 'HOSTING' : 'YOU’RE IN',
+                                    filled: true,
+                                  ),
+                                  if (session.status ==
+                                      LinkStatus.reconnecting) ...[
+                                    const SizedBox(width: 8),
+                                    Text('Reconnecting…', style: T.caption),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                session.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: T.headline.copyWith(fontSize: 18),
+                              ),
+                              Text(subtitle, style: T.caption),
+                            ],
+                          ),
+                        ),
+                        const Icon(
+                          CupertinoIcons.chevron_right,
+                          color: Palette.mint,
+                          size: 18,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          )
+          .animate()
+          .fadeIn(duration: 500.ms)
+          .moveY(begin: -12, end: 0, curve: Curves.easeOutCubic);
+}
+
+class _ResumeCard extends StatelessWidget {
+  const _ResumeCard({
+    required this.room,
+    required this.onResume,
+    required this.onDiscard,
+  });
+  final RoomState room;
+  final void Function(BuildContext context) onResume;
+  final VoidCallback onDiscard;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 940),
+      child: Glass(
+        radius: 30,
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                _EmojiCircle(room.emoji),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'PICK UP WHERE YOU LEFT OFF',
+                        style: T.overline,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(room.name, style: T.headline.copyWith(fontSize: 18)),
+                      Text(
+                        room.queue.isEmpty
+                            ? 'Queue was empty'
+                            : '${room.queue.length} in the queue when you left',
+                        style: T.caption,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: GlassButton(
+                    label: 'Discard',
+                    expand: true,
+                    onTap: onDiscard,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Builder(
+                    builder: (c) => PrimaryButton(
+                      label: 'Resume room',
+                      height: 52,
+                      icon: CupertinoIcons.play_fill,
+                      onTap: () => onResume(c),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  ).animate().fadeIn(duration: 500.ms).moveY(begin: -12, end: 0);
+}

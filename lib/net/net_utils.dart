@@ -1,0 +1,86 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+const String kServiceType = '_callslot._tcp';
+const int kPreferredPort = 47820;
+const int kProtocolVersion = 1;
+
+/// True for addresses that can only come from the local network:
+/// loopback, link-local, RFC 1918 private ranges and IPv6 unique-local.
+bool isPrivateAddress(InternetAddress a) {
+  if (a.isLoopback || a.isLinkLocal) return true;
+  final raw = a.rawAddress;
+  if (a.type == InternetAddressType.IPv4) {
+    return raw[0] == 10 ||
+        (raw[0] == 172 && raw[1] >= 16 && raw[1] <= 31) ||
+        (raw[0] == 192 && raw[1] == 168);
+  }
+  if (a.type == InternetAddressType.IPv6 && raw.length == 16) {
+    final mapped = raw.sublist(0, 10).every((b) => b == 0) && raw[10] == 0xff && raw[11] == 0xff;
+    if (mapped) {
+      return isPrivateAddress(InternetAddress.fromRawAddress(Uint8List.fromList(raw.sublist(12))));
+    }
+    return (raw[0] & 0xfe) == 0xfc; // fc00::/7
+  }
+  return false;
+}
+
+/// How likely an interface is to be the Wi-Fi/Ethernet LAN. Negative means
+/// cellular, VPN, AWDL or a bridge — never somewhere teammates are.
+int _interfaceScore(String name) {
+  final n = name.toLowerCase();
+  var score = 0;
+  if (n == 'en0' || n.startsWith('wlan')) score += 10;
+  if (n.startsWith('en') || n.startsWith('eth')) score += 5;
+  if (const ['pdp', 'rmnet', 'utun', 'bridge', 'awdl', 'llw', 'tun', 'ccmni']
+      .any(n.contains)) {
+    score -= 20;
+  }
+  return score;
+}
+
+/// Private IPv4 addresses with their interface score, best first.
+Future<List<(int, String)>> _scoredIPv4() async {
+  try {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+      includeLinkLocal: false,
+    );
+    final scored = <(int, String)>[
+      for (final i in interfaces)
+        for (final a in i.addresses)
+          if (isPrivateAddress(a)) (_interfaceScore(i.name), a.address),
+    ];
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// This device's private IPv4 addresses, Wi-Fi/Ethernet first.
+Future<List<String>> localIPv4Addresses() async =>
+    {for (final s in await _scoredIPv4()) s.$2}.toList();
+
+/// Only the addresses on Wi-Fi/Ethernet-like interfaces (no cellular or VPN),
+/// i.e. the networks worth scanning for rooms.
+Future<List<String>> lanIPv4Addresses() async =>
+    {for (final s in await _scoredIPv4()) if (s.$1 >= 0) s.$2}.toList();
+
+/// Every host address in the /24 around each of [own] (x.y.z.1 – x.y.z.254).
+List<String> subnetHosts(Iterable<String> own) {
+  final hosts = <String>{};
+  for (final ip in own) {
+    final p = ip.split('.');
+    if (p.length != 4) continue;
+    final prefix = '${p[0]}.${p[1]}.${p[2]}';
+    for (var i = 1; i < 255; i++) {
+      hosts.add('$prefix.$i');
+    }
+  }
+  return hosts.toList();
+}
+
+Uri wsUri(String host, int port) => Uri(scheme: 'ws', host: host, port: port, path: '/ws');
+Uri infoUri(String host, int port) => Uri(scheme: 'http', host: host, port: port, path: '/info');
