@@ -34,15 +34,18 @@ class _SheetTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: T.title.copyWith(fontSize: 24)),
-          if (subtitle != null) ...[
-            const SizedBox(height: 4),
-            Text(subtitle!, style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.65))),
-          ],
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(title, style: T.title.copyWith(fontSize: 24)),
+      if (subtitle != null) ...[
+        const SizedBox(height: 4),
+        Text(
+          subtitle!,
+          style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.65)),
+        ),
+      ],
+    ],
+  );
 }
 
 class SheetAction {
@@ -59,9 +62,9 @@ class _ActionList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        children: [
-          for (var i = 0; i < actions.length; i++)
-            Padding(
+    children: [
+      for (var i = 0; i < actions.length; i++)
+        Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Pressable(
                 onTap: () => Navigator.of(context).pop(actions[i].id),
@@ -74,23 +77,43 @@ class _ActionList extends StatelessWidget {
                     color: actions[i].destructive
                         ? Palette.pine.withValues(alpha: 0.45)
                         : Palette.mint.withValues(alpha: 0.06),
-                    border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+                    border: Border.all(
+                      color: Palette.mint.withValues(alpha: 0.08),
+                    ),
                   ),
                   child: Row(
                     children: [
-                      Icon(actions[i].icon, color: actions[i].destructive ? Palette.mint : Palette.sage, size: 22),
+                      Icon(
+                        actions[i].icon,
+                        color: actions[i].destructive
+                            ? Palette.mint
+                            : Palette.sage,
+                        size: 22,
+                      ),
                       const SizedBox(width: 14),
                       Expanded(
-                        child: Text(actions[i].label, style: T.headline.copyWith(fontWeight: FontWeight.w500)),
+                        child: Text(
+                          actions[i].label,
+                          style: T.headline.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
-                      Icon(CupertinoIcons.chevron_right, size: 14, color: Palette.sage.withValues(alpha: 0.6)),
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 14,
+                        color: Palette.sage.withValues(alpha: 0.6),
+                      ),
                     ],
                   ),
                 ),
               ),
-            ).animate(delay: (40 * i).ms).fadeIn(duration: 300.ms).moveY(begin: 12, end: 0, curve: Curves.easeOutCubic),
-        ],
-      );
+            )
+            .animate(delay: (40 * i).ms)
+            .fadeIn(duration: 300.ms)
+            .moveY(begin: 12, end: 0, curve: Curves.easeOutCubic),
+    ],
+  );
 }
 
 Future<bool> confirmGlass(
@@ -105,17 +128,30 @@ Future<bool> confirmGlass(
     builder: (context) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(icon, size: 40, color: Palette.sage)
-            .animate()
-            .scaleXY(begin: 0.4, end: 1, duration: 700.ms, curve: Curves.elasticOut),
+        Icon(icon, size: 40, color: Palette.sage).animate().scaleXY(
+          begin: 0.4,
+          end: 1,
+          duration: 700.ms,
+          curve: Curves.elasticOut,
+        ),
         const SizedBox(height: 12),
         Text(title, textAlign: TextAlign.center, style: T.title),
         const SizedBox(height: 8),
-        Text(message, textAlign: TextAlign.center, style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7))),
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
+        ),
         const SizedBox(height: 22),
         Row(
           children: [
-            Expanded(child: GlassButton(label: 'Cancel', expand: true, onTap: () => Navigator.pop(context, false))),
+            Expanded(
+              child: GlassButton(
+                label: 'Cancel',
+                expand: true,
+                onTap: () => Navigator.pop(context, false),
+              ),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: PrimaryButton(
@@ -137,7 +173,12 @@ Future<bool> confirmGlass(
 // Create room
 
 class CreateRoomResult {
-  const CreateRoomResult(this.name, this.meetingWith, this.availableFrom, this.availableMinutes);
+  const CreateRoomResult(
+    this.name,
+    this.meetingWith,
+    this.availableFrom,
+    this.availableMinutes,
+  );
   final String name;
   final String meetingWith;
   final DateTime availableFrom;
@@ -178,7 +219,9 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
 
   void _use(SavedRoom r) {
     _name.text = r.name;
-    _with.text = r.meetingWith.isNotEmpty ? r.meetingWith : (AppScope.read(context).profile?.name ?? '');
+    _with.text = r.meetingWith.isNotEmpty
+        ? r.meetingWith
+        : (AppScope.read(context).profile?.name ?? '');
     _window = _window.copyWith(minutes: r.minutes);
     _picked = r.key;
   }
@@ -196,12 +239,16 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
     super.dispose();
   }
 
-  bool get _valid => _name.text.trim().isNotEmpty && _window.isValid(DateTime.now());
+  bool get _valid =>
+      _name.text.trim().isNotEmpty && _window.isValid(DateTime.now());
 
   void _submit() {
     if (!_valid) return;
     final w = _window.resolve(DateTime.now());
-    Navigator.pop(context, CreateRoomResult(_name.text.trim(), _with.text.trim(), w.from, w.minutes));
+    Navigator.pop(
+      context,
+      CreateRoomResult(_name.text.trim(), _with.text.trim(), w.from, w.minutes),
+    );
   }
 
   @override
@@ -212,7 +259,9 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
       children: [
         _SheetTitle(
           reopening ? 'Open room' : 'New room',
-          reopening ? 'Just set when you’re available.' : 'Guests on this Wi-Fi will see it instantly.',
+          reopening
+              ? 'Just set when you’re available.'
+              : 'Guests on this Wi-Fi will see it instantly.',
         ),
         if (_saved.isNotEmpty) ...[
           const SizedBox(height: 18),
@@ -247,7 +296,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
         const SizedBox(height: 8),
         GlassField(
           controller: _name,
-          hint: 'e.g. 1:1s with Priya',
+
           icon: CupertinoIcons.textformat,
           autofocus: _saved.isEmpty,
           maxLength: 40,
@@ -268,7 +317,10 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           textCapitalization: TextCapitalization.words,
         ),
         const SizedBox(height: 20),
-        AvailabilityPicker(value: _window, onChanged: (v) => setState(() => _window = v)),
+        AvailabilityPicker(
+          value: _window,
+          onChanged: (v) => setState(() => _window = v),
+        ),
         const SizedBox(height: 22),
         PrimaryButton(
           label: reopening ? 'Open room' : 'Create room',
@@ -294,11 +346,19 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
 /// When the admin is available for meetings: starting now or at a set time,
 /// for a number of minutes.
 class AvailabilityChoice {
-  const AvailabilityChoice._(this.at, this.minutes, {this.allowTomorrow = true});
+  const AvailabilityChoice._(
+    this.at,
+    this.minutes, {
+    this.allowTomorrow = true,
+  });
 
-  factory AvailabilityChoice.now(int minutes) => AvailabilityChoice._(null, minutes);
-  factory AvailabilityChoice.at(DateTime at, int minutes, {bool allowTomorrow = true}) =>
-      AvailabilityChoice._(at, minutes, allowTomorrow: allowTomorrow);
+  factory AvailabilityChoice.now(int minutes) =>
+      AvailabilityChoice._(null, minutes);
+  factory AvailabilityChoice.at(
+    DateTime at,
+    int minutes, {
+    bool allowTomorrow = true,
+  }) => AvailabilityChoice._(at, minutes, allowTomorrow: allowTomorrow);
 
   /// Null means "from now".
   final DateTime? at;
@@ -307,8 +367,15 @@ class AvailabilityChoice {
   /// A picked time whose window is already over today means tomorrow.
   final bool allowTomorrow;
 
-  AvailabilityChoice copyWith({DateTime? at, bool clearAt = false, int? minutes}) =>
-      AvailabilityChoice._(clearAt ? null : (at ?? this.at), minutes ?? this.minutes, allowTomorrow: allowTomorrow);
+  AvailabilityChoice copyWith({
+    DateTime? at,
+    bool clearAt = false,
+    int? minutes,
+  }) => AvailabilityChoice._(
+    clearAt ? null : (at ?? this.at),
+    minutes ?? this.minutes,
+    allowTomorrow: allowTomorrow,
+  );
 
   ({DateTime from, int minutes}) resolve(DateTime now) {
     final at = this.at;
@@ -327,7 +394,11 @@ class AvailabilityChoice {
 }
 
 class AvailabilityPicker extends StatefulWidget {
-  const AvailabilityPicker({super.key, required this.value, required this.onChanged});
+  const AvailabilityPicker({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
   final AvailabilityChoice value;
   final ValueChanged<AvailabilityChoice> onChanged;
 
@@ -343,7 +414,10 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
   AvailabilityChoice get v => widget.value;
 
   void _setMinutes(int m) {
-    final clamped = m.clamp(RoomEngine.minWindowMinutes, RoomEngine.maxWindowMinutes);
+    final clamped = m.clamp(
+      RoomEngine.minWindowMinutes,
+      RoomEngine.maxWindowMinutes,
+    );
     if (clamped == v.minutes) return;
     HapticFeedback.selectionClick();
     widget.onChanged(v.copyWith(minutes: clamped));
@@ -366,8 +440,12 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
     final summary = !valid
         ? 'That time has already passed'
         : 'Available ${fmtTimeRange(r.from, until, use24h: use24h)}${day == 'Today' ? '' : ' · ${day.toLowerCase()}'}';
-    final down = v.minutes <= 60 ? v.minutes - 15 : ((v.minutes - 1) ~/ _step) * _step;
-    final up = v.minutes < 60 ? v.minutes + 15 : (v.minutes ~/ _step + 1) * _step;
+    final down = v.minutes <= 60
+        ? v.minutes - 15
+        : ((v.minutes - 1) ~/ _step) * _step;
+    final up = v.minutes < 60
+        ? v.minutes + 15
+        : (v.minutes ~/ _step + 1) * _step;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -386,12 +464,15 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
             ),
             const SizedBox(width: 8),
             ChipButton(
-              label: v.at == null ? 'Pick a time' : 'From ${fmtTime(v.at!, use24h: use24h)}',
+              label: v.at == null
+                  ? 'Pick a time'
+                  : 'From ${fmtTime(v.at!, use24h: use24h)}',
               icon: CupertinoIcons.clock,
               selected: v.at != null,
               onTap: () {
                 setState(() => _picking = true);
-                if (v.at == null) widget.onChanged(v.copyWith(at: _roundedNow()));
+                if (v.at == null)
+                  widget.onChanged(v.copyWith(at: _roundedNow()));
               },
             ),
           ],
@@ -408,7 +489,10 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
                       data: const CupertinoThemeData(
                         brightness: Brightness.dark,
                         textTheme: CupertinoTextThemeData(
-                          dateTimePickerTextStyle: TextStyle(color: Palette.mint, fontSize: 21),
+                          dateTimePickerTextStyle: TextStyle(
+                            color: Palette.mint,
+                            fontSize: 21,
+                          ),
                         ),
                       ),
                       child: CupertinoDatePicker(
@@ -416,10 +500,25 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
                         minuteInterval: 5,
                         use24hFormat: use24h,
                         initialDateTime: DateTime(
-                          v.at!.year, v.at!.month, v.at!.day, v.at!.hour, v.at!.minute - v.at!.minute % 5),
+                          v.at!.year,
+                          v.at!.month,
+                          v.at!.day,
+                          v.at!.hour,
+                          v.at!.minute - v.at!.minute % 5,
+                        ),
                         onDateTimeChanged: (t) {
                           final today = DateTime.now();
-                          widget.onChanged(v.copyWith(at: DateTime(today.year, today.month, today.day, t.hour, t.minute)));
+                          widget.onChanged(
+                            v.copyWith(
+                              at: DateTime(
+                                today.year,
+                                today.month,
+                                today.day,
+                                t.hour,
+                                t.minute,
+                              ),
+                            ),
+                          );
                         },
                       ),
                     ),
@@ -435,17 +534,27 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
             GlassIconButton(
               icon: CupertinoIcons.minus,
               size: 48,
-              onTap: v.minutes > RoomEngine.minWindowMinutes ? () => _setMinutes(down) : null,
+              onTap: v.minutes > RoomEngine.minWindowMinutes
+                  ? () => _setMinutes(down)
+                  : null,
             ),
             Expanded(
               child: Center(
-                child: RollingText(fmtMinutes(v.minutes), style: T.timer.copyWith(fontSize: 44, fontWeight: FontWeight.w300)),
+                child: RollingText(
+                  fmtMinutes(v.minutes),
+                  style: T.timer.copyWith(
+                    fontSize: 44,
+                    fontWeight: FontWeight.w300,
+                  ),
+                ),
               ),
             ),
             GlassIconButton(
               icon: CupertinoIcons.plus,
               size: 48,
-              onTap: v.minutes < RoomEngine.maxWindowMinutes ? () => _setMinutes(up) : null,
+              onTap: v.minutes < RoomEngine.maxWindowMinutes
+                  ? () => _setMinutes(up)
+                  : null,
             ),
           ],
         ),
@@ -461,7 +570,13 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(valid ? CupertinoIcons.calendar : CupertinoIcons.exclamationmark_circle, size: 16, color: Palette.sage),
+            Icon(
+              valid
+                  ? CupertinoIcons.calendar
+                  : CupertinoIcons.exclamationmark_circle,
+              size: 16,
+              color: Palette.sage,
+            ),
             const SizedBox(width: 8),
             Flexible(child: Text(summary, style: T.callout)),
           ],
@@ -499,7 +614,10 @@ class _AvailabilitySheetState extends State<AvailabilitySheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SheetTitle('Your availability', 'Staying longer? Extend it so more guests can join.'),
+        const _SheetTitle(
+          'Your availability',
+          'Staying longer? Extend it so more guests can join.',
+        ),
         const SizedBox(height: 18),
         AvailabilityPicker(value: _v, onChanged: (v) => setState(() => _v = v)),
         const SizedBox(height: 22),
@@ -511,7 +629,9 @@ class _AvailabilitySheetState extends State<AvailabilitySheet> {
               : () {
                   final r = _v.resolve(DateTime.now());
                   widget.session.send('set_window', {
-                    'from': r.from.add(widget.session.clockOffset).millisecondsSinceEpoch,
+                    'from': r.from
+                        .add(widget.session.clockOffset)
+                        .millisecondsSinceEpoch,
                     'minutes': r.minutes,
                   });
                   Navigator.pop(context);
@@ -542,7 +662,11 @@ class _NextMeetingSheetState extends State<NextMeetingSheet> {
   @override
   void initState() {
     super.initState();
-    _custom = TextEditingController(text: nextMeetingPresets(DateTime.now()).contains(widget.initial) ? '' : widget.initial);
+    _custom = TextEditingController(
+      text: nextMeetingPresets(DateTime.now()).contains(widget.initial)
+          ? ''
+          : widget.initial,
+    );
   }
 
   @override
@@ -553,57 +677,66 @@ class _NextMeetingSheetState extends State<NextMeetingSheet> {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _SheetTitle(
+        'Next meeting with ${widget.name}?',
+        'A tentative time — they’ll see it, and it’s kept in history.',
+      ),
+      const SizedBox(height: 18),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
         children: [
-          _SheetTitle('Next meeting with ${widget.name}?', 'A tentative time — they’ll see it, and it’s kept in history.'),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (var i = 0; i < _presets.length; i++)
-                ChipButton(
+          for (var i = 0; i < _presets.length; i++)
+            ChipButton(
                   label: _presets[i],
                   selected: _presets[i] == widget.initial,
                   onTap: () => Navigator.pop(context, _presets[i]),
-                ).animate(delay: (30 * i).ms).fadeIn(duration: 250.ms).scaleXY(begin: 0.9, end: 1),
-            ],
+                )
+                .animate(delay: (30 * i).ms)
+                .fadeIn(duration: 250.ms)
+                .scaleXY(begin: 0.9, end: 1),
+        ],
+      ),
+      const SizedBox(height: 16),
+      GlassField(
+        controller: _custom,
+        hint: 'Or type it, e.g. “Friday after standup”',
+        icon: CupertinoIcons.calendar,
+        maxLength: 60,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (t) {
+          if (t.trim().isNotEmpty) Navigator.pop(context, t.trim());
+        },
+      ),
+      const SizedBox(height: 18),
+      Row(
+        children: [
+          Expanded(
+            child: GlassButton(
+              label: widget.initial.isEmpty ? 'Not now' : 'Clear',
+              expand: true,
+              onTap: () =>
+                  Navigator.pop(context, widget.initial.isEmpty ? null : ''),
+            ),
           ),
-          const SizedBox(height: 16),
-          GlassField(
-            controller: _custom,
-            hint: 'Or type it, e.g. “Friday after standup”',
-            icon: CupertinoIcons.calendar,
-            maxLength: 60,
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (t) {
-              if (t.trim().isNotEmpty) Navigator.pop(context, t.trim());
-            },
-          ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Expanded(
-                child: GlassButton(
-                  label: widget.initial.isEmpty ? 'Not now' : 'Clear',
-                  expand: true,
-                  onTap: () => Navigator.pop(context, widget.initial.isEmpty ? null : ''),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: PrimaryButton(
-                  label: 'Save',
-                  height: 52,
-                  shimmer: false,
-                  icon: CupertinoIcons.checkmark_alt,
-                  onTap: _custom.text.trim().isEmpty ? null : () => Navigator.pop(context, _custom.text.trim()),
-                ),
-              ),
-            ],
+          const SizedBox(width: 10),
+          Expanded(
+            child: PrimaryButton(
+              label: 'Save',
+              height: 52,
+              shimmer: false,
+              icon: CupertinoIcons.checkmark_alt,
+              onTap: _custom.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(context, _custom.text.trim()),
+            ),
           ),
         ],
-      );
+      ),
+    ],
+  );
 }
 
 // -----------------------------------------------------------------------------
@@ -646,42 +779,42 @@ class _JoinAddressSheetState extends State<JoinAddressSheet> {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const _SheetTitle(
-            'Join by address',
-            'If a room doesn’t show up automatically, ask the host for the address under “Invite”.',
-          ),
-          const SizedBox(height: 20),
-          const Text('HOST ADDRESS', style: T.overline),
-          const SizedBox(height: 8),
-          GlassField(
-            controller: _host,
-            hint: '192.168.1.42',
-            icon: CupertinoIcons.wifi,
-            autofocus: true,
-            keyboardType: TextInputType.url,
-            textCapitalization: TextCapitalization.none,
-            onChanged: (_) => setState(() {}),
-          ),
-          const SizedBox(height: 14),
-          const Text('PORT', style: T.overline),
-          const SizedBox(height: 8),
-          GlassField(
-            controller: _port,
-            hint: '$kPreferredPort',
-            icon: CupertinoIcons.number,
-            keyboardType: TextInputType.number,
-            onChanged: (_) => setState(() {}),
-          ),
-          const SizedBox(height: 22),
-          PrimaryButton(
-            label: 'Connect',
-            icon: CupertinoIcons.arrow_right_circle_fill,
-            onTap: _parsed == null ? null : () => Navigator.pop(context, _parsed),
-          ),
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const _SheetTitle(
+        'Join by address',
+        'If a room doesn’t show up automatically, ask the host for the address under “Invite”.',
+      ),
+      const SizedBox(height: 20),
+      const Text('HOST ADDRESS', style: T.overline),
+      const SizedBox(height: 8),
+      GlassField(
+        controller: _host,
+        hint: '192.168.1.42',
+        icon: CupertinoIcons.wifi,
+        autofocus: true,
+        keyboardType: TextInputType.url,
+        textCapitalization: TextCapitalization.none,
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 14),
+      const Text('PORT', style: T.overline),
+      const SizedBox(height: 8),
+      GlassField(
+        controller: _port,
+        hint: '$kPreferredPort',
+        icon: CupertinoIcons.number,
+        keyboardType: TextInputType.number,
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 22),
+      PrimaryButton(
+        label: 'Connect',
+        icon: CupertinoIcons.arrow_right_circle_fill,
+        onTap: _parsed == null ? null : () => Navigator.pop(context, _parsed),
+      ),
+    ],
+  );
 }
 
 // -----------------------------------------------------------------------------
@@ -721,7 +854,13 @@ class _ProfileSheetState extends State<ProfileSheet> {
         Row(
           children: [
             const Expanded(child: _SheetTitle('Your profile')),
-            Tag(admin ? 'ADMIN' : 'GUEST', filled: admin, icon: admin ? CupertinoIcons.star_fill : CupertinoIcons.person_fill),
+            Tag(
+              admin ? 'ADMIN' : 'GUEST',
+              filled: admin,
+              icon: admin
+                  ? CupertinoIcons.star_fill
+                  : CupertinoIcons.person_fill,
+            ),
           ],
         ),
         const SizedBox(height: 4),
@@ -732,7 +871,13 @@ class _ProfileSheetState extends State<ProfileSheet> {
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.65)),
         ),
         const SizedBox(height: 18),
-        Center(child: Avatar(member: Member(id: _id, name: _name.text), size: 72, ring: true)),
+        Center(
+          child: Avatar(
+            member: Member(id: _id, name: _name.text),
+            size: 72,
+            ring: true,
+          ),
+        ),
         const SizedBox(height: 18),
         GlassField(
           controller: _name,
@@ -756,7 +901,9 @@ class _ProfileSheetState extends State<ProfileSheet> {
         const SizedBox(height: 10),
         GlassButton(
           label: admin ? 'Log out of admin' : 'Admin login',
-          icon: admin ? CupertinoIcons.square_arrow_left : CupertinoIcons.lock_shield,
+          icon: admin
+              ? CupertinoIcons.square_arrow_left
+              : CupertinoIcons.lock_shield,
           expand: true,
           onTap: () => Navigator.pop(context, admin ? 'logout' : 'admin'),
         ),
@@ -775,7 +922,14 @@ class JoinResult {
 }
 
 class JoinQueueSheet extends StatefulWidget {
-  const JoinQueueSheet({super.key, required this.session, this.initialMinutes = 15, this.initialNote = '', this.editing = false, this.forName});
+  const JoinQueueSheet({
+    super.key,
+    required this.session,
+    this.initialMinutes = 15,
+    this.initialNote = '',
+    this.editing = false,
+    this.forName,
+  });
   final RoomSession session;
   final int initialMinutes;
   final String initialNote;
@@ -811,7 +965,9 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
   int get _max {
     final st = widget.session.state;
     if (st == null) return RoomEngine.maxMinutes;
-    final left = st.minutesLeft(widget.session.now()) + (widget.editing ? widget.initialMinutes : 0);
+    final left =
+        st.minutesLeft(widget.session.now()) +
+        (widget.editing ? widget.initialMinutes : 0);
     return left.clamp(0, RoomEngine.maxMinutes);
   }
 
@@ -827,46 +983,75 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: widget.session,
-        builder: (context, _) => TickBuilder(interval: const Duration(seconds: 15), builder: _content),
-      );
+    listenable: widget.session,
+    builder: (context, _) =>
+        TickBuilder(interval: const Duration(seconds: 15), builder: _content),
+  );
 
   Widget _content(BuildContext context) {
     final s = widget.session;
     final st = s.state;
-    final with_ = st == null ? '' : (st.meetingWith.trim().isEmpty ? st.host.firstName : st.meetingWith.trim());
+    final with_ = st == null
+        ? ''
+        : (st.meetingWith.trim().isEmpty
+              ? st.host.firstName
+              : st.meetingWith.trim());
     final max = _max;
     final full = max < 1;
     final tooLong = _minutes > max;
-    final presets = [for (final p in _presets) if (p <= max) p];
+    final presets = [
+      for (final p in _presets)
+        if (p <= max) p,
+    ];
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _SheetTitle(
-          widget.editing ? (widget.forName != null ? 'Edit ${widget.forName}’s slot' : 'Update your slot') : 'Join the queue',
+          widget.editing
+              ? (widget.forName != null
+                    ? 'Edit ${widget.forName}’s slot'
+                    : 'Update your slot')
+              : 'Join the queue',
           'How much time do you need${with_.isEmpty ? '' : ' with $with_'}?',
         ),
         const SizedBox(height: 18),
         Row(
           children: [
-            GlassIconButton(icon: CupertinoIcons.minus, size: 52, onTap: _minutes > 1 ? () => _set(_down, max) : null),
+            GlassIconButton(
+              icon: CupertinoIcons.minus,
+              size: 52,
+              onTap: _minutes > 1 ? () => _set(_down, max) : null,
+            ),
             Expanded(
               child: Center(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    RollingText('$_minutes', style: T.timer.copyWith(fontSize: 68, fontWeight: FontWeight.w200)),
+                    RollingText(
+                      '$_minutes',
+                      style: T.timer.copyWith(
+                        fontSize: 68,
+                        fontWeight: FontWeight.w200,
+                      ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10, left: 6),
-                      child: Text('min', style: T.title.copyWith(color: Palette.sage)),
+                      child: Text(
+                        'min',
+                        style: T.title.copyWith(color: Palette.sage),
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
-            GlassIconButton(icon: CupertinoIcons.plus, size: 52, onTap: _minutes < max ? () => _set(_up, max) : null),
+            GlassIconButton(
+              icon: CupertinoIcons.plus,
+              size: 52,
+              onTap: _minutes < max ? () => _set(_up, max) : null,
+            ),
           ],
         ),
         const SizedBox(height: 18),
@@ -887,37 +1072,63 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
         ),
         if (st != null) ...[
           const SizedBox(height: 16),
-          Builder(builder: (context) {
-            final sched = st.schedule(s.now());
-            final pos = st.waiting.length + 1;
-            final String text;
-            if (full) {
-              text = 'The queue is full — $with_’s available time is booked up';
-            } else if (tooLong) {
-              text = 'Only ${fmtMinutes(max)} is left in $with_’s available time';
-            } else if (widget.editing) {
-              text = 'Up to ${fmtMinutes(max)} fits in $with_’s available time';
-            } else if (pos == 1 && st.active == null) {
-              text = 'You’ll be first in line · ${fmtMinutes(max)} open';
-            } else {
-              text = 'You’ll be #$pos · around ${fmtTime(s.toLocal(sched.freeAt), use24h: use24h)} · ${fmtMinutes(max)} open';
-            }
-            return Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(full || tooLong ? CupertinoIcons.hourglass_tophalf_fill : CupertinoIcons.clock,
-                    size: 16, color: Palette.sage),
-                const SizedBox(width: 8),
-                Flexible(child: Text(text, style: T.callout, textAlign: TextAlign.center)),
-              ],
-            );
-          }),
+          Builder(
+            builder: (context) {
+              final sched = st.schedule(s.now());
+              final pos = st.waiting.length + 1;
+              final String text;
+              if (full) {
+                text =
+                    'The queue is full — $with_’s available time is booked up';
+              } else if (tooLong) {
+                text =
+                    'Only ${fmtMinutes(max)} is left in $with_’s available time';
+              } else if (widget.editing) {
+                text =
+                    'Up to ${fmtMinutes(max)} fits in $with_’s available time';
+              } else if (pos == 1 && st.active == null) {
+                text = 'You’ll be first in line · ${fmtMinutes(max)} open';
+              } else {
+                text =
+                    'You’ll be #$pos · around ${fmtTime(s.toLocal(sched.freeAt), use24h: use24h)} · ${fmtMinutes(max)} open';
+              }
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    full || tooLong
+                        ? CupertinoIcons.hourglass_tophalf_fill
+                        : CupertinoIcons.clock,
+                    size: 16,
+                    color: Palette.sage,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      text,
+                      style: T.callout,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
         ],
         const SizedBox(height: 18),
         PrimaryButton(
-          label: widget.editing ? 'Save changes' : (full ? 'Queue is full' : 'Join queue · $_minutes min'),
-          icon: widget.editing ? CupertinoIcons.checkmark_alt : CupertinoIcons.arrow_right_circle_fill,
-          onTap: full || tooLong ? null : () => Navigator.pop(context, JoinResult(_minutes, _note.text.trim())),
+          label: widget.editing
+              ? 'Save changes'
+              : (full ? 'Queue is full' : 'Join queue · $_minutes min'),
+          icon: widget.editing
+              ? CupertinoIcons.checkmark_alt
+              : CupertinoIcons.arrow_right_circle_fill,
+          onTap: full || tooLong
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  JoinResult(_minutes, _note.text.trim()),
+                ),
         ),
       ],
     );
@@ -928,7 +1139,11 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
 // Entry actions
 
 class EntryActionsSheet extends StatelessWidget {
-  const EntryActionsSheet({super.key, required this.entry, required this.session});
+  const EntryActionsSheet({
+    super.key,
+    required this.entry,
+    required this.session,
+  });
   final QueueEntry entry;
   final RoomSession session;
 
@@ -942,25 +1157,76 @@ class EntryActionsSheet extends StatelessWidget {
     final first = idx == 0;
     final last = idx == waiting.length - 1;
     final mine = st.entryOf(session.selfId);
-    final canSwap = !isHost && !isMe && mine != null && mine.isWaiting && entry.isWaiting;
+    final canSwap =
+        !isHost && !isMe && mine != null && mine.isWaiting && entry.isWaiting;
     final outgoing = st.swapFrom(session.selfId);
     final askedThem = outgoing != null && outgoing.toEntryId == entry.id;
-    final incoming = st.swapsTo(session.selfId).where((s) => s.fromEntryId == entry.id).firstOrNull;
+    final incoming = st
+        .swapsTo(session.selfId)
+        .where((s) => s.fromEntryId == entry.id)
+        .firstOrNull;
     final actions = [
-      if (isMe) const SheetAction('edit', CupertinoIcons.slider_horizontal_3, 'Change time or topic'),
-      if (isMe && outgoing != null) const SheetAction('cancel_swap', CupertinoIcons.xmark, 'Cancel my swap request'),
-      if (isMe && !last) const SheetAction('later', CupertinoIcons.arrow_down_circle, 'Let the next person go first'),
+      if (isMe)
+        const SheetAction(
+          'edit',
+          CupertinoIcons.slider_horizontal_3,
+          'Change time or topic',
+        ),
+      if (isMe && outgoing != null)
+        const SheetAction(
+          'cancel_swap',
+          CupertinoIcons.xmark,
+          'Cancel my swap request',
+        ),
+      if (isMe && !last)
+        const SheetAction(
+          'later',
+          CupertinoIcons.arrow_down_circle,
+          'Let the next person go first',
+        ),
       if (canSwap && incoming != null) ...[
-        const SheetAction('accept_swap', CupertinoIcons.arrow_up_arrow_down, 'Accept their swap'),
-        const SheetAction('decline_swap', CupertinoIcons.xmark_circle, 'Decline their swap'),
+        const SheetAction(
+          'accept_swap',
+          CupertinoIcons.arrow_up_arrow_down,
+          'Accept their swap',
+        ),
+        const SheetAction(
+          'decline_swap',
+          CupertinoIcons.xmark_circle,
+          'Decline their swap',
+        ),
       ] else if (canSwap && askedThem)
-        const SheetAction('cancel_swap', CupertinoIcons.xmark, 'Cancel swap request')
+        const SheetAction(
+          'cancel_swap',
+          CupertinoIcons.xmark,
+          'Cancel swap request',
+        )
       else if (canSwap)
-        SheetAction('swap', CupertinoIcons.arrow_2_squarepath, 'Ask ${entry.member.firstName} to swap slots'),
-      if (isHost && st.active == null) const SheetAction('start', CupertinoIcons.play_circle, 'Start their meeting now'),
-      if (isHost && !first) const SheetAction('up', CupertinoIcons.arrow_up_circle, 'Move up'),
-      if (isHost && !last) const SheetAction('down', CupertinoIcons.arrow_down_circle, 'Move down'),
-      if (isHost) const SheetAction('edit', CupertinoIcons.slider_horizontal_3, 'Change their time'),
+        SheetAction(
+          'swap',
+          CupertinoIcons.arrow_2_squarepath,
+          'Ask ${entry.member.firstName} to swap slots',
+        ),
+      if (isHost && st.active == null)
+        const SheetAction(
+          'start',
+          CupertinoIcons.play_circle,
+          'Start their meeting now',
+        ),
+      if (isHost && !first)
+        const SheetAction('up', CupertinoIcons.arrow_up_circle, 'Move up'),
+      if (isHost && !last)
+        const SheetAction(
+          'down',
+          CupertinoIcons.arrow_down_circle,
+          'Move down',
+        ),
+      if (isHost)
+        const SheetAction(
+          'edit',
+          CupertinoIcons.slider_horizontal_3,
+          'Change their time',
+        ),
       if (isMe || isHost)
         SheetAction(
           isMe ? 'leave' : 'remove',
@@ -969,7 +1235,9 @@ class EntryActionsSheet extends StatelessWidget {
           destructive: true,
         ),
     ];
-    final myPos = mine == null ? 0 : waiting.indexWhere((e) => e.id == mine.id) + 1;
+    final myPos = mine == null
+        ? 0
+        : waiting.indexWhere((e) => e.id == mine.id) + 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1019,16 +1287,44 @@ class RoomMenuSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final st = session.state!;
     final actions = [
-      if (session.isHost) const SheetAction('invite', CupertinoIcons.person_badge_plus, 'Invite guests'),
-      if (session.isHost) const SheetAction('availability', CupertinoIcons.calendar_badge_plus, 'Change my availability'),
-      const SheetAction('history', CupertinoIcons.clock, 'Meeting history'),
-      const SheetAction('people', CupertinoIcons.person_2, 'People in the room'),
-      if (session.isHost && st.history.isNotEmpty)
-        const SheetAction('clear', CupertinoIcons.trash, 'Clear this room’s completed list'),
       if (session.isHost)
-        const SheetAction('end', CupertinoIcons.power, 'End room for everyone', destructive: true)
+        const SheetAction(
+          'invite',
+          CupertinoIcons.person_badge_plus,
+          'Invite guests',
+        ),
+      if (session.isHost)
+        const SheetAction(
+          'availability',
+          CupertinoIcons.calendar_badge_plus,
+          'Change my availability',
+        ),
+      const SheetAction('history', CupertinoIcons.clock, 'Meeting history'),
+      const SheetAction(
+        'people',
+        CupertinoIcons.person_2,
+        'People in the room',
+      ),
+      if (session.isHost && st.history.isNotEmpty)
+        const SheetAction(
+          'clear',
+          CupertinoIcons.trash,
+          'Clear this room’s completed list',
+        ),
+      if (session.isHost)
+        const SheetAction(
+          'end',
+          CupertinoIcons.power,
+          'End room for everyone',
+          destructive: true,
+        )
       else
-        const SheetAction('leave', CupertinoIcons.square_arrow_right, 'Leave room', destructive: true),
+        const SheetAction(
+          'leave',
+          CupertinoIcons.square_arrow_right,
+          'Leave room',
+          destructive: true,
+        ),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1041,10 +1337,17 @@ class RoomMenuSheet extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(st.name, style: T.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                   Text(
-                    [if (st.meetingWith.isNotEmpty) 'with ${st.meetingWith}', 'admin: ${st.host.firstName}']
-                        .join(' · '),
+                    st.name,
+                    style: T.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    [
+                      if (st.meetingWith.isNotEmpty) 'with ${st.meetingWith}',
+                      'admin: ${st.host.firstName}',
+                    ].join(' · '),
                     style: T.caption,
                   ),
                 ],
@@ -1068,17 +1371,17 @@ class PeopleSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: session,
-        builder: (context, _) {
-          final st = session.state;
-          if (st == null) return const SizedBox(height: 120);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _SheetTitle('In the room', '${st.online.length} connected right now'),
-              const SizedBox(height: 16),
-              for (var i = 0; i < st.online.length; i++)
-                Padding(
+    listenable: session,
+    builder: (context, _) {
+      final st = session.state;
+      if (st == null) return const SizedBox(height: 120);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SheetTitle('In the room', '${st.online.length} connected right now'),
+          const SizedBox(height: 16),
+          for (var i = 0; i < st.online.length; i++)
+            Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Row(
                     children: [
@@ -1089,21 +1392,30 @@ class PeopleSheet extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              st.online[i].id == session.selfId ? '${st.online[i].name} (you)' : st.online[i].name,
+                              st.online[i].id == session.selfId
+                                  ? '${st.online[i].name} (you)'
+                                  : st.online[i].name,
                               style: T.headline,
                             ),
-                            Text(_statusOf(st, st.online[i].id), style: T.caption),
+                            Text(
+                              _statusOf(st, st.online[i].id),
+                              style: T.caption,
+                            ),
                           ],
                         ),
                       ),
-                      if (st.online[i].id == st.host.id) const Tag('ADMIN', icon: CupertinoIcons.star_fill),
+                      if (st.online[i].id == st.host.id)
+                        const Tag('ADMIN', icon: CupertinoIcons.star_fill),
                     ],
                   ),
-                ).animate(delay: (50 * i).ms).fadeIn(duration: 300.ms).moveX(begin: 18, end: 0),
-            ],
-          );
-        },
+                )
+                .animate(delay: (50 * i).ms)
+                .fadeIn(duration: 300.ms)
+                .moveX(begin: 18, end: 0),
+        ],
       );
+    },
+  );
 
   String _statusOf(RoomState st, String id) {
     if (id == st.host.id) return 'Running the meetings';
@@ -1123,8 +1435,10 @@ class InviteSheet extends StatelessWidget {
 
   // Rebuilds when the host's addresses change (e.g. it switched Wi-Fi).
   @override
-  Widget build(BuildContext context) =>
-      ListenableBuilder(listenable: session, builder: (context, _) => _content(context));
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (context, _) => _content(context),
+  );
 
   Widget _content(BuildContext context) {
     final addresses = session.addresses;
@@ -1138,7 +1452,11 @@ class InviteSheet extends StatelessWidget {
               radius: 34,
               width: 68,
               height: 68,
-              child: const Icon(CupertinoIcons.wifi, color: Palette.mint, size: 30),
+              child: const Icon(
+                CupertinoIcons.wifi,
+                color: Palette.mint,
+                size: 30,
+              ),
             ),
           ),
         ),
@@ -1150,10 +1468,18 @@ class InviteSheet extends StatelessWidget {
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
         ),
         const SizedBox(height: 22),
-        const Text('OR JOIN BY ADDRESS', textAlign: TextAlign.center, style: T.overline),
+        const Text(
+          'OR JOIN BY ADDRESS',
+          textAlign: TextAlign.center,
+          style: T.overline,
+        ),
         const SizedBox(height: 10),
         if (addresses.isEmpty)
-          Text('You don’t seem to be on a local network.', textAlign: TextAlign.center, style: T.callout)
+          Text(
+            'You don’t seem to be on a local network.',
+            textAlign: TextAlign.center,
+            style: T.callout,
+          )
         else
           for (final ip in addresses)
             Padding(
@@ -1161,25 +1487,44 @@ class InviteSheet extends StatelessWidget {
               child: Pressable(
                 onTap: () {
                   Clipboard.setData(ClipboardData(text: '$ip:${session.port}'));
-                  Island.show(rootOverlay, title: 'Address copied', subtitle: '$ip:${session.port}',
-                      icon: CupertinoIcons.doc_on_clipboard_fill);
+                  Island.show(
+                    rootOverlay,
+                    title: 'Address copied',
+                    subtitle: '$ip:${session.port}',
+                    icon: CupertinoIcons.doc_on_clipboard_fill,
+                  );
                 },
                 child: Glass(
                   radius: 22,
                   elevated: false,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 16,
+                  ),
                   child: Row(
                     children: [
                       Expanded(
                         child: Text.rich(
-                          TextSpan(children: [
-                            TextSpan(text: ip),
-                            TextSpan(text: ' : ${session.port}', style: TextStyle(color: Palette.sage)),
-                          ]),
-                          style: T.title.copyWith(fontFeatures: T.tabular, fontWeight: FontWeight.w600),
+                          TextSpan(
+                            children: [
+                              TextSpan(text: ip),
+                              TextSpan(
+                                text: ' : ${session.port}',
+                                style: TextStyle(color: Palette.sage),
+                              ),
+                            ],
+                          ),
+                          style: T.title.copyWith(
+                            fontFeatures: T.tabular,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                      const Icon(CupertinoIcons.doc_on_doc, color: Palette.sage, size: 20),
+                      const Icon(
+                        CupertinoIcons.doc_on_doc,
+                        color: Palette.sage,
+                        size: 20,
+                      ),
                     ],
                   ),
                 ),
