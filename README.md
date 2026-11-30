@@ -5,8 +5,7 @@ someone (e.g. their manager): the **admin** opens a room for the time they're
 available, guests join from their own phone or iPad with the time they need,
 and the admin calls each one in.
 
-No chat, no calls, no cloud. Guests need no account; admins sign in on their
-own device. Rooms only exist on your Wi-Fi.
+No chat, no calls, no cloud. Guests need no account; admins sign in. Rooms only exist on your Wi-Fi.
 
 ## Roles
 
@@ -19,18 +18,23 @@ own device. Rooms only exist on your Wi-Fi.
 | Plan a tentative next meeting | | ✓ |
 | See meeting history by guest name | ✓ (this room's admin) | ✓ (everything on the device) |
 
-**Admin login** is local to the device: the first admin on a device sets up a
-username and password (stored as a salted PBKDF2-SHA256 hash, never sent
-anywhere). Because there is no server, by default *any* device can set up its
-own admin. To restrict who can become an admin, build with an organisation
-code, which is then required to set one up:
+**Admin login** currently uses one fixed set of credentials built into the
+app (temporary, until a proper scheme is decided):
+
+| Username | Password |
+|---|---|
+| `admin` | `CallSlot@123` |
+
+Admins also enter the name guests will see. To use different credentials,
+override them at build time instead of editing code:
 
 ```bash
-flutter build ios --dart-define=ADMIN_SETUP_CODE=your-code
+flutter run --dart-define=ADMIN_USERNAME=priya --dart-define=ADMIN_PASSWORD=something-else
 ```
 
-Forgot the password? Delete and reinstall the app on that device (this also
-clears its meeting history).
+Five wrong passwords in a row lock admin login for 30 seconds. Anything
+compiled into an app can be read out of it, so treat this as a convenience
+lock for a trusted office, not real security.
 
 ## How it works
 
@@ -93,7 +97,8 @@ clears its meeting history).
 
 ```
 lib/
-  core/          room_engine.dart (pure queue rules), meeting_log, admin_auth,
+  core/          room_engine.dart (pure queue rules), meeting_log, admin_auth
+                 (built-in admin credentials),
                  format, ids
   models/        Member, QueueEntry, SwapRequest, RoomState, RoomEvent,
                  MeetingRecord

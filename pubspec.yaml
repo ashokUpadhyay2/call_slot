@@ -35,7 +35,6 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   bonsoir: ^6.0.3
-  crypto: ^3.0.6
   shared_preferences: ^2.5.5
   flutter_animate: ^4.5.2
   wakelock_plus: ^1.5.2 # 1.6+ needs a newer Flutter SDK (package_info_plus 10)

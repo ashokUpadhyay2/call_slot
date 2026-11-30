@@ -702,7 +702,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
         const SizedBox(height: 4),
         Text(
           admin
-              ? 'Signed in as ${app.adminAccount!.username}. You can create rooms and run meetings.'
+              ? 'Signed in as admin. You can create rooms and run meetings.'
               : 'Guests just need a name. This is how admins see you in their queue.',
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.65)),
         ),

@@ -1,4 +1,4 @@
-// Drives the ADMIN side on one device/simulator: sets up an admin account,
+// Drives the ADMIN side on one device/simulator: signs in as the admin,
 // creates a room with an availability window, lets three bot guests (real
 // WebSocket clients) fill it up and swap slots, starts a meeting, swipes it
 // into "Completed", plans the next meeting and opens the history.
@@ -6,6 +6,7 @@
 //   flutter test integration_test/host_tour_test.dart -d <device-id>
 //
 // Frames are captured to tmp/caps/ in the app container (see capture()).
+import 'package:call_slot/core/admin_auth.dart';
 import 'package:call_slot/main.dart' as app;
 import 'package:call_slot/models/member.dart';
 import 'package:call_slot/models/room_event.dart';
@@ -32,18 +33,26 @@ void main() {
     await pumpFor(t, const Duration(seconds: 3));
     await capture(t, 'admin_01_welcome');
 
-    // Set up the admin account on this device.
+    // Sign in with the built-in admin credentials.
     await t.tap(find.text('Admin'));
     await pumpFor(t, const Duration(milliseconds: 900));
     final fields = find.byType(EditableText);
     await t.enterText(fields.at(0), 'Priya Sharma');
-    await t.enterText(fields.at(1), 'priya');
-    await t.enterText(fields.at(2), 'secret123');
-    await t.enterText(fields.at(3), 'secret123');
+    await t.enterText(fields.at(1), kAdminUsername);
+    await t.enterText(fields.at(2), 'not-the-password');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await pumpFor(t, const Duration(milliseconds: 500));
+    await t.tap(find.text('Log in'));
+    await pumpUntilFound(t, find.text('Wrong username or password.'));
+    expect(controllerOf(t).isAdmin, isFalse);
+    // Tap back into the (now cleared) password field, as a person would.
+    await t.tap(find.byType(EditableText).at(2));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.enterText(find.byType(EditableText).at(2), kAdminPassword);
     FocusManager.instance.primaryFocus?.unfocus();
     await pumpFor(t, const Duration(milliseconds: 700));
-    await capture(t, 'admin_02_setup');
-    await t.tap(find.text('Create admin account'));
+    await capture(t, 'admin_02_login');
+    await t.tap(find.text('Log in'));
     await pumpUntilFound(t, find.text('Create a room'), timeout: const Duration(seconds: 20));
     await pumpFor(t, const Duration(milliseconds: 2000));
     await capture(t, 'admin_03_home');

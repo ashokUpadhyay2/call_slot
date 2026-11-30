@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../app_controller.dart';
-import '../../core/admin_auth.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
@@ -30,8 +29,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _name = TextEditingController();
   final _username = TextEditingController();
   final _password = TextEditingController();
-  final _confirm = TextEditingController();
-  final _code = TextEditingController();
   bool _busy = false;
   String? _error;
 
@@ -44,31 +41,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   void dispose() {
-    for (final c in [_name, _username, _password, _confirm, _code]) {
+    for (final c in [_name, _username, _password]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  bool get _hasAdmin => AppScope.read(context).adminAccount != null;
-
   bool get _valid => switch (_role) {
         UserRole.guest => _name.text.trim().length >= 2,
-        UserRole.admin when _hasAdmin => _username.text.trim().isNotEmpty && _password.text.isNotEmpty,
-        UserRole.admin => _name.text.trim().length >= 2 &&
-            _username.text.trim().length >= 3 &&
-            _password.text.length >= 6 &&
-            _password.text == _confirm.text &&
-            (kAdminSetupCode.isEmpty || _code.text.trim().isNotEmpty),
+        UserRole.admin =>
+          _name.text.trim().length >= 2 && _username.text.trim().isNotEmpty && _password.text.isNotEmpty,
       };
-
-  String? get _hint {
-    if (_role != UserRole.admin || _hasAdmin) return null;
-    if (_username.text.isNotEmpty && _username.text.trim().length < 3) return 'Username needs at least 3 characters.';
-    if (_password.text.isNotEmpty && _password.text.length < 6) return 'Password needs at least 6 characters.';
-    if (_confirm.text.isNotEmpty && _confirm.text != _password.text) return 'Passwords don’t match.';
-    return null;
-  }
 
   Future<void> _continue() async {
     if (!_valid || _busy) return;
@@ -82,15 +65,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     switch (_role) {
       case UserRole.guest:
         await app.continueAsGuest(_name.text);
-      case UserRole.admin when _hasAdmin:
-        error = await app.loginAdmin(username: _username.text, password: _password.text);
       case UserRole.admin:
-        error = await app.createAdmin(
-          name: _name.text,
-          username: _username.text,
-          password: _password.text,
-          setupCode: _code.text,
-        );
+        error = await app.loginAdmin(name: _name.text, username: _username.text, password: _password.text);
     }
     if (!mounted) return;
     if (error != null) {
@@ -99,7 +75,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _busy = false;
         _error = error;
         _password.clear();
-        _confirm.clear();
       });
       return;
     }
@@ -110,11 +85,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 700;
-    final label = switch (_role) {
-      UserRole.guest => 'Continue as guest',
-      UserRole.admin when _hasAdmin => 'Log in',
-      UserRole.admin => 'Create admin account',
-    };
+    final label = _role == UserRole.guest ? 'Continue as guest' : 'Log in';
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
@@ -163,12 +134,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           child: AnimatedSwitcher(
                             duration: const Duration(milliseconds: 320),
                             child: KeyedSubtree(
-                              key: ValueKey('$_role-$_hasAdmin'),
-                              child: switch (_role) {
-                                UserRole.guest => _guestForm(),
-                                UserRole.admin when _hasAdmin => _loginForm(),
-                                UserRole.admin => _setupForm(),
-                              },
+                              key: ValueKey(_role),
+                              child: _role == UserRole.guest ? _guestForm() : _loginForm(),
                             ),
                           ),
                         ),
@@ -178,7 +145,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           .moveY(begin: 34, end: 0, duration: 700.ms, curve: Curves.easeOutCubic),
                       AnimatedSize(
                         duration: const Duration(milliseconds: 300),
-                        child: (_error ?? _hint) == null
+                        child: _error == null
                             ? const SizedBox(width: double.infinity, height: 22)
                             : Padding(
                                 padding: const EdgeInsets.fromLTRB(8, 12, 8, 2),
@@ -186,9 +153,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                   children: [
                                     const Icon(CupertinoIcons.exclamationmark_circle_fill, size: 16, color: Palette.mint),
                                     const SizedBox(width: 8),
-                                    Expanded(child: Text((_error ?? _hint)!, style: T.callout)),
+                                    Expanded(child: Text(_error!, style: T.callout)),
                                   ],
-                                ).animate(key: ValueKey(_error ?? _hint)).shakeX(hz: 5, amount: 3, duration: 350.ms),
+                                ).animate(key: ValueKey(_error)).shakeX(hz: 5, amount: 3, duration: 350.ms),
                               ),
                       ),
                       const SizedBox(height: 10),
@@ -256,6 +223,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             const Text('ADMIN LOGIN', style: T.overline),
             const SizedBox(height: 10),
             GlassField(
+              controller: _name,
+              hint: 'Your name (shown to guests)',
+              icon: CupertinoIcons.person_fill,
+              textCapitalization: TextCapitalization.words,
+              textInputAction: TextInputAction.next,
+              maxLength: 32,
+              onChanged: _changed,
+            ),
+            const SizedBox(height: 10),
+            GlassField(
               controller: _username,
               hint: 'Username',
               icon: CupertinoIcons.person_crop_circle,
@@ -278,77 +255,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
             const SizedBox(height: 10),
             Text('Admins create rooms, start meetings and mark them complete.', style: T.caption),
-          ],
-        ),
-      );
-
-  Widget _setupForm() => AutofillGroup(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('SET UP ADMIN ON THIS DEVICE', style: T.overline),
-            const SizedBox(height: 10),
-            GlassField(
-              controller: _name,
-              hint: 'Your name (shown to guests)',
-              icon: CupertinoIcons.person_fill,
-              textCapitalization: TextCapitalization.words,
-              textInputAction: TextInputAction.next,
-              maxLength: 32,
-              onChanged: _changed,
-            ),
-            const SizedBox(height: 10),
-            GlassField(
-              controller: _username,
-              hint: 'Username',
-              icon: CupertinoIcons.person_crop_circle,
-              textCapitalization: TextCapitalization.none,
-              textInputAction: TextInputAction.next,
-              autofillHints: const [AutofillHints.newUsername],
-              maxLength: 32,
-              onChanged: _changed,
-            ),
-            const SizedBox(height: 10),
-            GlassField(
-              controller: _password,
-              hint: 'Password (6+ characters)',
-              icon: CupertinoIcons.lock_fill,
-              obscure: true,
-              textCapitalization: TextCapitalization.none,
-              textInputAction: TextInputAction.next,
-              autofillHints: const [AutofillHints.newPassword],
-              onChanged: _changed,
-            ),
-            const SizedBox(height: 10),
-            GlassField(
-              controller: _confirm,
-              hint: 'Confirm password',
-              icon: CupertinoIcons.lock_fill,
-              obscure: true,
-              textCapitalization: TextCapitalization.none,
-              textInputAction: kAdminSetupCode.isEmpty ? TextInputAction.done : TextInputAction.next,
-              onChanged: _changed,
-              onSubmitted: kAdminSetupCode.isEmpty ? (_) => _continue() : null,
-            ),
-            if (kAdminSetupCode.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              GlassField(
-                controller: _code,
-                hint: 'Admin setup code',
-                icon: CupertinoIcons.number,
-                obscure: true,
-                textCapitalization: TextCapitalization.none,
-                textInputAction: TextInputAction.done,
-                onChanged: _changed,
-                onSubmitted: (_) => _continue(),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Text(
-              'Admins create rooms, start meetings and mark them complete. '
-              'Your password never leaves this device.',
-              style: T.caption,
-            ),
           ],
         ),
       );

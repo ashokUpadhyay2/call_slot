@@ -28,9 +28,6 @@ class AppController extends ChangeNotifier {
   Member? profile;
   UserRole? role;
 
-  /// The admin login set up on this device, if any.
-  AdminAccount? adminAccount;
-
   /// Every meeting this device has run as admin.
   final MeetingLog meetingLog = MeetingLog();
 
@@ -64,11 +61,13 @@ class AppController extends ChangeNotifier {
   static const _kId = 'member_id';
   static const _kName = 'member_name';
   static const _kRole = 'role';
-  static const _kAdmin = 'admin_account_v1';
+
+  /// Per-device admin accounts from an earlier build; no longer used.
+  static const _kOldAdminAccount = 'admin_account_v1';
   static const _kHosted = 'hosted_room_v1';
   static const _kLog = 'meeting_log_v1';
 
-  bool get isAdmin => role == UserRole.admin && adminAccount != null;
+  bool get isAdmin => role == UserRole.admin;
   bool get signedIn => profile != null && role != null;
 
   Future<void> init() async {
@@ -77,20 +76,12 @@ class AppController extends ChangeNotifier {
     _memberId = _prefs.getString(_kId) ?? newId(12);
     await _prefs.setString(_kId, _memberId);
 
-    final admin = _prefs.getString(_kAdmin);
-    if (admin != null) {
-      try {
-        adminAccount = AdminAccount.fromJson(Map<String, dynamic>.from(jsonDecode(admin) as Map));
-      } catch (_) {
-        await _prefs.remove(_kAdmin);
-      }
-    }
+    await _prefs.remove(_kOldAdminAccount);
     final name = _prefs.getString(_kName);
     if (name != null && name.trim().isNotEmpty) {
       profile = Member(id: _memberId, name: name);
       // Installs from before admin login simply carry on as guests.
       role = UserRole.values.asNameMap()[_prefs.getString(_kRole)] ?? UserRole.guest;
-      if (role == UserRole.admin && adminAccount == null) role = UserRole.guest;
     }
 
     final log = _prefs.getString(_kLog);
@@ -140,36 +131,15 @@ class AppController extends ChangeNotifier {
     await saveProfile(name);
   }
 
-  /// Sets up this device's admin account. Returns an error to show, or null.
-  Future<String?> createAdmin({
-    required String name,
-    required String username,
-    required String password,
-    String setupCode = '',
-  }) async {
-    if (adminAccount != null) return 'This device already has an admin account.';
-    if (kAdminSetupCode.isNotEmpty && setupCode.trim() != kAdminSetupCode) {
-      return 'That admin setup code isn’t right.';
-    }
-    final account = await AdminAccount.create(username: username, password: password);
-    adminAccount = account;
-    await _prefs.setString(_kAdmin, jsonEncode(account.toJson()));
-    await _setRole(UserRole.admin);
-    await saveProfile(name);
-    return null;
-  }
-
-  /// Signs in as this device's admin. Returns an error to show, or null.
-  Future<String?> loginAdmin({required String username, required String password}) async {
-    final account = adminAccount;
-    if (account == null) return 'No admin account on this device yet.';
+  /// Signs in as the admin, shown to guests as [name]. Returns an error to
+  /// show, or null.
+  Future<String?> loginAdmin({required String name, required String username, required String password}) async {
     final locked = _lockedUntil;
     if (locked != null && DateTime.now().isBefore(locked)) {
       final s = locked.difference(DateTime.now()).inSeconds + 1;
       return 'Too many attempts. Try again in $s s.';
     }
-    final ok = account.matchesUser(username) && await account.verify(password);
-    if (!ok) {
+    if (!checkAdminCredentials(username, password)) {
       _failedLogins++;
       if (_failedLogins >= 5) {
         _failedLogins = 0;
@@ -181,8 +151,7 @@ class AppController extends ChangeNotifier {
     _failedLogins = 0;
     _lockedUntil = null;
     await _setRole(UserRole.admin);
-    final current = profile;
-    await saveProfile(current?.name.trim().isNotEmpty == true ? current!.name : account.username);
+    await saveProfile(name);
     return null;
   }
 
