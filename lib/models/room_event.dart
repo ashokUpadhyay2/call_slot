@@ -8,7 +8,10 @@ class RoomEvent {
     this.targetId,
   });
 
-  /// joined · left · removed · started · finished · called · moved · extended · presence · error
+  /// joined · left · removed · started · finished · called · moved · presence ·
+  /// swap_request · swap_declined · swapped · next · window · error
+  ///
+  /// swap_request, swap_declined and next are only shown to [targetId].
   final String kind;
   final String title;
   final String? subtitle;

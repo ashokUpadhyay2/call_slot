@@ -54,16 +54,22 @@ Future<void> pumpUntilFound(WidgetTester t, Finder f, {Duration timeout = const 
 AppController controllerOf(WidgetTester t) =>
     (find.byType(AppScope).evaluate().first.widget as AppScope).notifier!;
 
+/// Where [capture] writes. On a simulator, pass a Mac folder with
+/// `--dart-define=CAPS_DIR=/some/dir`: `flutter test` uninstalls the app (and
+/// its tmp folder) when it finishes.
+const _capsDir = String.fromEnvironment('CAPS_DIR');
+
 /// Renders the exact current frame (including blur, overlays and toasts)
-/// to tmp/caps/NAME.png inside the app container. Unlike a simulator
-/// screenshot this has no latency, so it can catch sub-second moments.
+/// to NAME.png in [_capsDir], or tmp/caps/ inside the app container. Unlike a
+/// simulator screenshot this has no latency, so it can catch sub-second moments.
 Future<void> capture(WidgetTester t, String name) async {
   final view = t.binding.renderViews.first;
   final layer = view.debugLayer! as OffsetLayer;
   final physical = view.flutterView.physicalSize;
   final image = await layer.toImage(Offset.zero & physical);
   final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-  final dir = Directory('${Directory.systemTemp.path}/caps')..createSync(recursive: true);
+  final dir = Directory(_capsDir.isNotEmpty ? _capsDir : '${Directory.systemTemp.path}/caps')
+    ..createSync(recursive: true);
   File('${dir.path}/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());
   // ignore: avoid_print
   print('CAPTURED:$name');

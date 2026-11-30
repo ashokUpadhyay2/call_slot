@@ -139,6 +139,8 @@ class GlassField extends StatelessWidget {
     this.maxLength,
     this.textCapitalization = TextCapitalization.sentences,
     this.textInputAction,
+    this.obscure = false,
+    this.autofillHints,
   });
 
   final TextEditingController controller;
@@ -151,6 +153,10 @@ class GlassField extends StatelessWidget {
   final int? maxLength;
   final TextCapitalization textCapitalization;
   final TextInputAction? textInputAction;
+
+  /// Hide what's typed (passwords).
+  final bool obscure;
+  final Iterable<String>? autofillHints;
 
   @override
   Widget build(BuildContext context) {
@@ -167,6 +173,10 @@ class GlassField extends StatelessWidget {
       maxLength: maxLength,
       textCapitalization: textCapitalization,
       textInputAction: textInputAction,
+      obscureText: obscure,
+      enableSuggestions: !obscure,
+      autocorrect: !obscure,
+      autofillHints: autofillHints,
       keyboardAppearance: Brightness.dark,
       style: T.headline.copyWith(fontWeight: FontWeight.w500),
       cursorColor: Palette.mint,

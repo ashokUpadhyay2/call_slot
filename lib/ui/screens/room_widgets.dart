@@ -12,13 +12,19 @@ import '../widgets/avatar.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
-import '../widgets/hold_button.dart';
 import '../widgets/liquid_orb.dart';
 import '../widgets/pressable.dart';
 import '../widgets/ripples.dart';
 import '../widgets/rolling_text.dart';
+import '../widgets/swipe_to_complete.dart';
 
 String meetingLabel(RoomState st) => st.meetingWith.trim().isEmpty ? st.host.firstName : st.meetingWith.trim();
+
+bool _use24h(BuildContext context) => MediaQuery.alwaysUse24HourFormatOf(context);
+
+/// "3:00 – 5:00 PM" in this device's clock.
+String windowLabel(BuildContext context, RoomState st, RoomSession s) =>
+    fmtTimeRange(s.toLocal(st.availableFrom), s.toLocal(st.availableUntil), use24h: _use24h(context));
 
 // -----------------------------------------------------------------------------
 // Header
@@ -31,6 +37,7 @@ class RoomHeader extends StatelessWidget {
     required this.onBack,
     required this.onMenu,
     required this.onPeople,
+    required this.onHistory,
   });
 
   final RoomState st;
@@ -38,6 +45,7 @@ class RoomHeader extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onMenu;
   final VoidCallback onPeople;
+  final VoidCallback onHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -55,6 +63,7 @@ class RoomHeader extends StatelessWidget {
       onTap: onPeople,
       child: AvatarStack(members: st.online, size: 30, max: narrow ? 3 : 4),
     );
+    final history = GlassIconButton(icon: CupertinoIcons.clock, onTap: onHistory);
     final Widget header;
     if (narrow) {
       // iOS large-title layout: controls on top, full room name beneath.
@@ -67,6 +76,8 @@ class RoomHeader extends StatelessWidget {
               const Spacer(),
               people,
               const SizedBox(width: 10),
+              history,
+              const SizedBox(width: 8),
               GlassIconButton(icon: CupertinoIcons.ellipsis, onTap: onMenu),
             ],
           ),
@@ -109,6 +120,8 @@ class RoomHeader extends StatelessWidget {
           const SizedBox(width: 8),
           people,
           const SizedBox(width: 10),
+          history,
+          const SizedBox(width: 8),
           GlassIconButton(icon: CupertinoIcons.ellipsis, onTap: onMenu),
         ],
       );
@@ -142,7 +155,7 @@ class _LinkBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (label, live) = switch (session.status) {
-      LinkStatus.live => (session.isHost ? 'HOSTING' : 'LIVE', true),
+      LinkStatus.live => (session.isHost ? 'ADMIN' : 'LIVE', true),
       LinkStatus.reconnecting => ('RECONNECTING', false),
       LinkStatus.connecting => ('CONNECTING', false),
       LinkStatus.failed => ('OFFLINE', false),
@@ -186,7 +199,7 @@ class ReconnectBanner extends StatelessWidget {
                       const CupertinoActivityIndicator(color: Palette.mint, radius: 8),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: Text('Lost the host — reconnecting…', style: T.callout),
+                        child: Text('Lost the admin’s device — reconnecting…', style: T.callout),
                       ),
                     ],
                   ),
@@ -205,13 +218,20 @@ class NowCard extends StatelessWidget {
     required this.st,
     required this.session,
     required this.orbSize,
-    required this.onFinish,
+    required this.activeKey,
+    required this.onComplete,
   });
 
   final RoomState st;
   final RoomSession session;
   final double orbSize;
-  final void Function(QueueEntry entry) onFinish;
+
+  /// Marks where the person in the meeting is drawn, so completing them can
+  /// fly from there into the completed list.
+  final GlobalKey activeKey;
+
+  /// The admin swiped the meeting away; [rect] is where its card was.
+  final void Function(QueueEntry entry, Rect rect) onComplete;
 
   @override
   Widget build(BuildContext context) {
@@ -221,13 +241,15 @@ class NowCard extends StatelessWidget {
     final Widget child;
     if (a != null) {
       key = 'active-${a.id}';
-      child = _ActiveView(st: st, a: a, session: session, orbSize: orbSize, onFinish: onFinish);
+      child = session.isHost
+          ? _AdminActiveView(st: st, a: a, session: session, tileKey: activeKey, onComplete: onComplete)
+          : _ActiveView(st: st, a: a, session: session, orbSize: orbSize, heroKey: activeKey);
     } else if (next != null) {
       key = 'next-${next.id}';
       child = _UpNextView(st: st, next: next, session: session, orbSize: orbSize);
     } else {
-      key = 'free';
-      child = _FreeView(st: st, orbSize: orbSize);
+      key = 'available';
+      child = _AvailableView(st: st, session: session, orbSize: orbSize);
     }
     return Glass(
       radius: 38,
@@ -271,80 +293,103 @@ class _BlurScaleFade extends AnimatedWidget {
   }
 }
 
-class _ActiveView extends StatelessWidget {
-  const _ActiveView({
+class _InMeetingTag extends StatelessWidget {
+  const _InMeetingTag({required this.a, required this.session});
+  final QueueEntry a;
+  final RoomSession session;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          const Tag('IN A MEETING', filled: true, icon: CupertinoIcons.circle_fill),
+          const Spacer(),
+          Text('Since ${fmtTime(session.toLocal(a.startedAt!), use24h: _use24h(context))}', style: T.caption),
+        ],
+      );
+}
+
+/// What the admin sees during a meeting: the guest's card, ready to be
+/// swiped right into "Completed".
+class _AdminActiveView extends StatelessWidget {
+  const _AdminActiveView({
     required this.st,
     required this.a,
     required this.session,
-    required this.orbSize,
-    required this.onFinish,
+    required this.tileKey,
+    required this.onComplete,
   });
 
   final RoomState st;
   final QueueEntry a;
   final RoomSession session;
-  final double orbSize;
-  final void Function(QueueEntry entry) onFinish;
+  final GlobalKey tileKey;
+  final void Function(QueueEntry entry, Rect rect) onComplete;
 
   @override
-  Widget build(BuildContext context) {
-    final isMe = a.member.id == session.selfId;
-    final myPos = st.positionOf(session.selfId);
-    return Column(
-      children: [
-        Row(
-          children: [
-            const Tag('IN SESSION', filled: true, icon: CupertinoIcons.circle_fill),
-            const Spacer(),
-            Text('Started ${fmtTime(session.toLocal(a.startedAt!))}', style: T.caption),
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _InMeetingTag(a: a, session: session),
+          const SizedBox(height: 18),
+          SwipeToComplete(
+            label: 'Complete',
+            radius: 30,
+            onCompleted: (rect) => onComplete(a, rect),
+            child: KeyedSubtree(key: tileKey, child: MeetingTile(entry: a, swipeable: true)),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('Swipe right when the meeting is done', style: T.caption),
+              const SizedBox(width: 6),
+              const Icon(CupertinoIcons.arrow_right, size: 14, color: Palette.sage)
+                  .animate(onPlay: (c) => c.repeat(reverse: true))
+                  .moveX(begin: -2, end: 4, duration: 700.ms, curve: Curves.easeInOut),
+            ],
+          ),
+        ],
+      );
+}
+
+/// The person in a meeting, as a solid card (what the admin swipes, and what
+/// flies into the completed list).
+class MeetingTile extends StatelessWidget {
+  const MeetingTile({super.key, required this.entry, this.swipeable = false, this.completed = false});
+  final QueueEntry entry;
+  final bool swipeable;
+  final bool completed;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 92,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(30),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Palette.pine, Palette.forest],
+          ),
+          border: Border.all(color: Palette.mint.withValues(alpha: completed ? 0.7 : 0.22), width: completed ? 1.4 : 1),
+          boxShadow: [
+            BoxShadow(color: Palette.ink.withValues(alpha: 0.55), blurRadius: 18, offset: const Offset(0, 8)),
+            if (completed) BoxShadow(color: Palette.sage.withValues(alpha: 0.5), blurRadius: 24),
           ],
         ),
-        const SizedBox(height: 14),
-        TickBuilder(builder: (context) {
-          final elapsed = session.now().difference(a.startedAt!);
-          final planned = a.planned;
-          final remaining = planned - elapsed;
-          final over = remaining.isNegative;
-          return LiquidOrb(
-            size: orbSize,
-            progress: planned.inMilliseconds == 0 ? 1 : elapsed.inMilliseconds / planned.inMilliseconds,
-            overtime: over,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(over ? 'OVER BY' : 'TIME LEFT',
-                    style: T.overline.copyWith(color: Palette.mint.withValues(alpha: 0.85), fontSize: 10)),
-                const SizedBox(height: 6),
-                RollingText(
-                  fmtCountdown(remaining),
-                  style: T.timer.copyWith(fontSize: max(30, orbSize * 0.19)),
-                ),
-                const SizedBox(height: 6),
-                Text('of ${fmtMinutes(a.minutes)}', style: T.caption.copyWith(color: Palette.mint.withValues(alpha: 0.75))),
-              ],
-            ),
-          );
-        }),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Row(
           children: [
-            Avatar(member: a.member, size: 42, ring: isMe),
-            const SizedBox(width: 12),
-            Flexible(
+            Avatar(member: entry.member, size: 56, ring: true),
+            const SizedBox(width: 14),
+            Expanded(
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(entry.member.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline.copyWith(fontSize: 19)),
+                  const SizedBox(height: 3),
                   Text(
-                    isMe ? 'You’re in with ${meetingLabel(st)}' : '${a.member.name} is in',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.headline,
-                  ),
-                  Text(
-                    a.note.isNotEmpty
-                        ? '“${a.note}”'
-                        : 'Planned to end ~${fmtTime(session.toLocal(a.plannedEnd!))}',
+                    [if (entry.note.isNotEmpty) '“${entry.note}”', '${entry.minutes} min requested'].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: T.caption,
@@ -352,39 +397,86 @@ class _ActiveView extends StatelessWidget {
                 ],
               ),
             ),
+            if (completed)
+              const Icon(CupertinoIcons.checkmark_seal_fill, color: Palette.mint, size: 26)
+            else if (swipeable)
+              const _Chevrons(),
           ],
         ),
-        const SizedBox(height: 18),
-        if (isMe) ...[
-          HoldToConfirm(label: 'Hold when you’re done', onConfirmed: () => onFinish(a)),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text('Need longer?', style: T.caption),
-              const SizedBox(width: 10),
-              ChipButton(
-                label: '+5 min',
-                onTap: () => session.send('extend', {'id': a.id, 'minutes': 5}),
-              ),
-              const SizedBox(width: 8),
-              ChipButton(
-                label: '+10 min',
-                onTap: () => session.send('extend', {'id': a.id, 'minutes': 10}),
-              ),
-            ],
+      );
+}
+
+class _Chevrons extends StatelessWidget {
+  const _Chevrons();
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < 3; i++)
+            Icon(CupertinoIcons.chevron_right, size: 16, color: Palette.mint)
+                .animate(onPlay: (c) => c.repeat(), delay: (i * 160).ms)
+                .fade(begin: 0.15, end: 0.9, duration: 600.ms)
+                .then()
+                .fade(begin: 0.9, end: 0.15, duration: 600.ms),
+        ],
+      );
+}
+
+/// What guests see during a meeting. No timer: just who's in.
+class _ActiveView extends StatelessWidget {
+  const _ActiveView({
+    required this.st,
+    required this.a,
+    required this.session,
+    required this.orbSize,
+    required this.heroKey,
+  });
+
+  final RoomState st;
+  final QueueEntry a;
+  final RoomSession session;
+  final double orbSize;
+  final GlobalKey heroKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final isMe = a.member.id == session.selfId;
+    final myPos = st.positionOf(session.selfId);
+    return Column(
+      children: [
+        _InMeetingTag(a: a, session: session),
+        const SizedBox(height: 4),
+        Ripples(
+          size: orbSize,
+          intensity: isMe ? 1.5 : 1,
+          child: KeyedSubtree(
+            key: heroKey,
+            child: Avatar(member: a.member, size: orbSize * 0.36, ring: true)
+                .animate(onPlay: (c) => c.repeat(reverse: true))
+                .scaleXY(begin: 0.96, end: 1.04, duration: 1600.ms, curve: Curves.easeInOut),
           ),
-        ] else if (session.isHost)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              GlassButton(label: 'End session', icon: CupertinoIcons.stop_fill, onTap: () => onFinish(a)),
-              const SizedBox(width: 10),
-              ChipButton(label: '+5 min', onTap: () => session.send('extend', {'id': a.id, 'minutes': 5})),
-            ],
-          )
+        ),
+        Text(
+          isMe ? 'You’re meeting ${meetingLabel(st)}' : '${a.member.name} is in',
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: T.title.copyWith(fontSize: 24),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          [if (a.note.isNotEmpty) '“${a.note}”', '${a.minutes} min requested'].join(' · '),
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
+        ),
+        const SizedBox(height: 16),
+        if (isMe)
+          _Hint(icon: CupertinoIcons.checkmark_shield, text: '${meetingLabel(st)} will mark it complete')
         else if (myPos == 1)
-          _Hint(icon: CupertinoIcons.sparkles, text: 'You’re next — get ready')
+          const _Hint(icon: CupertinoIcons.sparkles, text: 'You’re next — get ready')
         else if (myPos != null)
           _Hint(icon: CupertinoIcons.person_2, text: 'You’re #$myPos in line'),
       ],
@@ -410,7 +502,7 @@ class _Hint extends StatelessWidget {
           children: [
             Icon(icon, size: 16, color: Palette.mint),
             const SizedBox(width: 8),
-            Text(text, style: T.callout.copyWith(fontWeight: FontWeight.w600)),
+            Flexible(child: Text(text, style: T.callout.copyWith(fontWeight: FontWeight.w600))),
           ],
         ),
       ).animate(onPlay: (c) => c.repeat()).shimmer(delay: 2500.ms, duration: 1500.ms, color: Palette.mint);
@@ -426,9 +518,14 @@ class _UpNextView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isMe = next.member.id == session.selfId;
+    final early = !st.hasStarted(session.now());
+    final with_ = meetingLabel(st);
     return Column(
       children: [
-        const Tag('ROOM IS FREE', icon: CupertinoIcons.sparkles),
+        Tag(
+          early ? 'AVAILABLE FROM ${fmtTime(session.toLocal(st.availableFrom), use24h: _use24h(context))}' : 'AVAILABLE NOW',
+          icon: CupertinoIcons.sparkles,
+        ),
         const SizedBox(height: 4),
         Ripples(
           size: orbSize,
@@ -438,161 +535,331 @@ class _UpNextView extends StatelessWidget {
               .scaleXY(begin: 0.95, end: 1.05, duration: 1400.ms, curve: Curves.easeInOut),
         ),
         Text(
-          isMe ? 'It’s your turn!' : '${next.member.firstName} is up',
+          isMe ? 'You’re next!' : (session.isHost ? 'Up next: ${next.member.firstName}' : '${next.member.firstName} is next'),
           textAlign: TextAlign.center,
           style: T.title.copyWith(fontSize: 26),
         ),
         const SizedBox(height: 6),
         Text(
           isMe
-              ? '${meetingLabel(st)} is free. Head in and tap start so everyone sees the timer.'
-              : 'Waiting for them to head in · ${next.minutes} min planned',
+              ? '$with_ will call you in shortly. You’ll get a heads-up the moment it starts.'
+              : session.isHost
+                  ? [if (next.note.isNotEmpty) '“${next.note}”', '${next.minutes} min requested'].join(' · ')
+                  : '${next.minutes} min requested · $with_ will call them in',
           textAlign: TextAlign.center,
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
         ),
         const SizedBox(height: 20),
-        if (isMe)
-          PrimaryButton(
-            label: 'I’m in — start ${next.minutes} min',
-            icon: CupertinoIcons.play_fill,
-            onTap: () => session.send('start', {'id': next.id}),
-          )
-        else if (session.isHost)
+        if (session.isHost)
           Row(
             children: [
-              Expanded(
-                child: GlassButton(
-                  label: 'Skip for now',
+              if (st.waiting.length > 1) ...[
+                GlassButton(
+                  label: 'Skip',
                   icon: CupertinoIcons.forward_fill,
-                  expand: true,
-                  onTap: st.waiting.length > 1 ? () => session.send('move', {'id': next.id, 'delta': 1}) : null,
+                  onTap: () => session.send('move', {'id': next.id, 'delta': 1}),
                 ),
-              ),
-              const SizedBox(width: 10),
+                const SizedBox(width: 10),
+              ],
               Expanded(
                 child: PrimaryButton(
-                  label: 'Start for ${next.member.firstName}',
+                  label: 'Start meeting',
+                  icon: CupertinoIcons.play_fill,
                   height: 52,
                   shimmer: false,
                   onTap: () => session.send('start', {'id': next.id}),
                 ),
               ),
             ],
+          )
+        else if (isMe && st.waiting.length > 1)
+          GlassButton(
+            label: 'Let the next person go first',
+            icon: CupertinoIcons.arrow_down_circle,
+            onTap: () => session.send('move', {'id': next.id, 'delta': 1}),
           ),
       ],
     );
   }
 }
 
-class _FreeView extends StatelessWidget {
-  const _FreeView({required this.st, required this.orbSize});
+class _AvailableView extends StatelessWidget {
+  const _AvailableView({required this.st, required this.session, required this.orbSize});
   final RoomState st;
+  final RoomSession session;
   final double orbSize;
 
   @override
+  Widget build(BuildContext context) {
+    final now = session.now();
+    final with_ = meetingLabel(st);
+    final ended = st.hasEnded(now);
+    final early = !st.hasStarted(now);
+    final range = windowLabel(context, st, session);
+    final (tag, title, body) = ended
+        ? ('AVAILABILITY ENDED', '$with_ is done for now', 'The available time ($range) is over.')
+        : early
+            ? ('UPCOMING', '$with_ is available from ${fmtTime(session.toLocal(st.availableFrom), use24h: _use24h(context))}',
+                session.isHost ? 'Guests can already line up for $range.' : 'Line up now to grab a slot in $range.')
+            : (
+                'AVAILABLE NOW',
+                session.isHost ? 'You’re available for meetings' : '$with_ is available for meetings',
+                session.isHost ? 'No one is waiting yet. Guests join from their phones.' : 'No one is waiting. Join the queue to go next.',
+              );
+    return Column(
+      children: [
+        Tag(tag, icon: ended ? CupertinoIcons.moon_fill : CupertinoIcons.leaf_arrow_circlepath),
+        const SizedBox(height: 12),
+        LiquidOrb(
+          size: orbSize,
+          progress: 0,
+          idle: true,
+          child: Text(st.emoji, style: TextStyle(fontSize: orbSize * 0.22)),
+        ),
+        const SizedBox(height: 14),
+        Text(title, textAlign: TextAlign.center, style: T.title.copyWith(fontSize: 24)),
+        const SizedBox(height: 6),
+        Text(body, textAlign: TextAlign.center, style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7))),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Availability
+
+/// The admin's available time and how much of it is spoken for.
+class AvailabilityCard extends StatelessWidget {
+  const AvailabilityCard({super.key, required this.st, required this.session, this.onEdit});
+  final RoomState st;
+  final RoomSession session;
+
+  /// Admin only: change the window.
+  final VoidCallback? onEdit;
+
+  @override
+  Widget build(BuildContext context) => TickBuilder(
+        interval: const Duration(seconds: 15),
+        builder: (context) {
+          final now = session.now();
+          final sched = st.schedule(now);
+          final left = st.minutesLeft(now);
+          final total = st.availableMinutes * 60.0;
+          final elapsed = now.difference(st.availableFrom).inSeconds.clamp(0, total).toDouble();
+          final bookedTo = sched.freeAt.difference(st.availableFrom).inSeconds.clamp(elapsed, total).toDouble();
+          final queuedFrom = now.isAfter(st.availableFrom) ? now : st.availableFrom;
+          final queued = max(0, (sched.freeAt.difference(queuedFrom).inSeconds / 60).round());
+          final ended = st.hasEnded(now);
+          final (tag, filled) = ended
+              ? ('ENDED', false)
+              : left < 1
+                  ? ('FULL', true)
+                  : !st.hasStarted(now)
+                      ? ('UPCOMING', false)
+                      : ('OPEN', true);
+          return Pressable(
+            onTap: onEdit,
+            pressedScale: 0.98,
+            haptic: onEdit != null,
+            dimWhenDisabled: false,
+            child: Glass(
+              radius: 28,
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(CupertinoIcons.calendar_badge_plus, size: 14, color: Palette.sage),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text('AVAILABLE FOR MEETINGS', maxLines: 1, overflow: TextOverflow.ellipsis, style: T.overline),
+                      ),
+                      Tag(tag, filled: filled),
+                      if (onEdit != null) ...[
+                        const SizedBox(width: 6),
+                        Icon(CupertinoIcons.pencil, size: 15, color: Palette.sage.withValues(alpha: 0.8)),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(windowLabel(context, st, session), style: T.title.copyWith(fontSize: 22)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(fmtMinutes(st.availableMinutes), style: T.caption),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _WindowBar(elapsed: elapsed / total, bookedTo: bookedTo / total),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(child: _MiniStat(label: 'IN LINE', value: '${st.waiting.length}')),
+                      Expanded(child: _MiniStat(label: 'BOOKED', value: queued == 0 ? '0m' : fmtMinutes(queued))),
+                      Expanded(child: _MiniStat(label: 'OPEN', value: left == 0 ? '0m' : fmtMinutes(left))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+}
+
+/// The window as a bar: time already past, time booked by the queue, open time.
+class _WindowBar extends StatelessWidget {
+  const _WindowBar({required this.elapsed, required this.bookedTo});
+  final double elapsed;
+  final double bookedTo;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 10,
+        child: LayoutBuilder(builder: (context, box) {
+          final w = box.maxWidth;
+          return Stack(
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: Palette.mint.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+                ),
+              ),
+              TweenAnimationBuilder<double>(
+                tween: Tween(end: bookedTo),
+                duration: const Duration(milliseconds: 900),
+                curve: Curves.easeOutCubic,
+                builder: (context, v, _) => Container(
+                  width: w * v,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(5),
+                    gradient: const LinearGradient(colors: [Palette.sage, Palette.mint]),
+                    boxShadow: [BoxShadow(color: Palette.sage.withValues(alpha: 0.5), blurRadius: 8)],
+                  ),
+                ),
+              ),
+              Container(
+                width: w * elapsed,
+                decoration: BoxDecoration(
+                  color: Palette.pine,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+              ),
+            ],
+          );
+        }),
+      );
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
   Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Tag('FREE RIGHT NOW', icon: CupertinoIcons.leaf_arrow_circlepath),
-          const SizedBox(height: 12),
-          LiquidOrb(
-            size: orbSize,
-            progress: 0,
-            idle: true,
-            child: Text(st.emoji, style: TextStyle(fontSize: orbSize * 0.22)),
-          ),
-          const SizedBox(height: 14),
-          Text('${meetingLabel(st)} is free', textAlign: TextAlign.center, style: T.title.copyWith(fontSize: 26)),
-          const SizedBox(height: 6),
-          Text(
-            'No one is waiting. Join the queue to go next.',
-            textAlign: TextAlign.center,
-            style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
-          ),
+          Text(label, style: T.overline.copyWith(fontSize: 9.5, letterSpacing: 1.1)),
+          const SizedBox(height: 4),
+          RollingText(value, style: T.number.copyWith(fontSize: 19)),
         ],
       );
 }
 
 // -----------------------------------------------------------------------------
-// Stats
+// Swap requests
 
-class StatsRow extends StatelessWidget {
-  const StatsRow({super.key, required this.st, required this.session});
+/// Someone asked to trade places with me.
+class SwapRequestCard extends StatelessWidget {
+  const SwapRequestCard({super.key, required this.st, required this.session, required this.request});
   final RoomState st;
   final RoomSession session;
+  final SwapRequest request;
 
   @override
-  Widget build(BuildContext context) => TickBuilder(builder: (context) {
-        final now = session.now();
-        final sched = st.schedule(now);
-        final waitMin = (sched.freeAt.difference(now).inSeconds / 60).ceil();
-        return Row(
-          children: [
-            Expanded(
-              child: _Stat(icon: CupertinoIcons.person_2_fill, label: 'IN LINE', value: '${st.waiting.length}'),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _Stat(
-                icon: CupertinoIcons.hourglass,
-                label: 'TOTAL WAIT',
-                value: waitMin <= 0 ? '0m' : fmtMinutes(waitMin),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _Stat(
-                icon: CupertinoIcons.clock_fill,
-                label: 'FREE AT',
-                value: fmtTime(session.toLocal(sched.freeAt), use24h: MediaQuery.alwaysUse24HourFormatOf(context)),
-              ),
-            ),
-          ],
-        );
-      });
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat({required this.icon, required this.label, required this.value});
-  final IconData icon;
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Glass(
-        radius: 22,
-        blur: 18,
-        elevated: false,
-        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 12, color: Palette.sage),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: T.overline.copyWith(fontSize: 9.5, letterSpacing: 1.1)),
+  Widget build(BuildContext context) {
+    final from = st.entryById(request.fromEntryId);
+    final mine = st.entryById(request.toEntryId);
+    if (from == null || mine == null) return const SizedBox.shrink();
+    final w = st.waiting;
+    final theirs = w.indexWhere((e) => e.id == from.id) + 1;
+    final my = w.indexWhere((e) => e.id == mine.id) + 1;
+    return Glass(
+      radius: 26,
+      highlight: true,
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Avatar(member: from.member, size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${from.member.firstName} wants to swap', style: T.headline),
+                    Text(
+                      'You’d move from #$my to #$theirs',
+                      style: T.caption,
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: RollingText(value, style: T.number),
-            ),
-          ],
-        ),
-      );
+              ),
+              const Icon(CupertinoIcons.arrow_2_squarepath, color: Palette.mint, size: 22)
+                  .animate(onPlay: (c) => c.repeat())
+                  .rotate(begin: 0, end: 0.5, duration: 900.ms, curve: Curves.easeInOutBack)
+                  .then(delay: 1500.ms),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: GlassButton(
+                  label: 'Decline',
+                  expand: true,
+                  height: 46,
+                  onTap: () => session.send('swap_respond', {'id': request.id, 'accept': false}),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: PrimaryButton(
+                  label: 'Swap',
+                  icon: CupertinoIcons.arrow_up_arrow_down,
+                  height: 46,
+                  shimmer: false,
+                  onTap: () => session.send('swap_respond', {'id': request.id, 'accept': true}),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ).animate().fadeIn(duration: 350.ms).moveY(begin: -10, end: 0, curve: Curves.easeOutCubic);
+  }
 }
 
 // -----------------------------------------------------------------------------
 // Queue tile
 
 const double kQueueTileExtent = 78;
+
+enum SwapMark { none, iAsked, theyAsked }
 
 class QueueTile extends StatelessWidget {
   const QueueTile({
@@ -603,6 +870,8 @@ class QueueTile extends StatelessWidget {
     required this.session,
     required this.roomBusy,
     required this.online,
+    this.canSwap = false,
+    this.swap = SwapMark.none,
     this.onTap,
   });
 
@@ -612,25 +881,29 @@ class QueueTile extends StatelessWidget {
   final RoomSession session;
   final bool roomBusy;
   final bool online;
+
+  /// I'm a guest in line too, so I can ask this person to swap.
+  final bool canSwap;
+  final SwapMark swap;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final isMe = entry.member.id == session.selfId;
-    final canManage = isMe || session.isHost;
+    final interactive = isMe || session.isHost || canSwap;
     final upNow = position == 1 && !roomBusy;
-    final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
-    final etaLine = upNow
-        ? 'Up now'
-        : eta == null
-            ? ''
-            : '~${fmtTime(session.toLocal(eta!), use24h: use24h)} · ${fmtFromNow(eta!.difference(session.now()))}';
+    final etaText = eta == null ? '' : '~${fmtTime(session.toLocal(eta!), use24h: _use24h(context))}';
+    final subtitle = switch (swap) {
+      SwapMark.iAsked => 'Swap requested — waiting for them',
+      SwapMark.theyAsked => 'Wants to swap with you',
+      SwapMark.none => entry.note.isNotEmpty ? entry.note : (upNow ? 'Up next' : etaText),
+    };
 
     return Pressable(
-      onTap: canManage ? onTap : null,
-      onLongPress: canManage ? onTap : null,
+      onTap: interactive ? onTap : null,
+      onLongPress: interactive ? onTap : null,
       pressedScale: 0.97,
-      haptic: canManage,
+      haptic: interactive,
       dimWhenDisabled: false,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 450),
@@ -645,7 +918,9 @@ class QueueTile extends StatelessWidget {
                 : [Palette.mint.withValues(alpha: 0.075), Palette.mint.withValues(alpha: 0.025)],
           ),
           border: Border.all(
-            color: isMe ? Palette.sage.withValues(alpha: 0.8) : Palette.mint.withValues(alpha: 0.09),
+            color: isMe || swap != SwapMark.none
+                ? Palette.sage.withValues(alpha: 0.8)
+                : Palette.mint.withValues(alpha: 0.09),
             width: isMe ? 1.4 : 1,
           ),
           boxShadow: isMe
@@ -673,12 +948,7 @@ class QueueTile extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    entry.note.isNotEmpty ? entry.note : etaLine,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: T.caption,
-                  ),
+                  Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption),
                 ],
               ),
             ),
@@ -696,18 +966,22 @@ class QueueTile extends StatelessWidget {
                   child: Text(fmtMinutes(entry.minutes),
                       style: T.caption.copyWith(color: Palette.mint, fontWeight: FontWeight.w700)),
                 ),
-                if (entry.note.isNotEmpty) ...[
+                if (swap != SwapMark.none || entry.note.isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Text(
-                    upNow ? 'Up now' : (eta == null ? '' : '~${fmtTime(session.toLocal(eta!), use24h: use24h)}'),
+                    upNow ? 'Up next' : etaText,
                     style: T.caption.copyWith(fontSize: 11.5, fontFeatures: T.tabular),
                   ),
                 ],
               ],
             ),
-            if (canManage) ...[
-              const SizedBox(width: 2),
-              Icon(CupertinoIcons.ellipsis_vertical, size: 16, color: Palette.sage.withValues(alpha: 0.7)),
+            if (interactive) ...[
+              const SizedBox(width: 4),
+              Icon(
+                canSwap && !isMe && !session.isHost ? CupertinoIcons.arrow_2_squarepath : CupertinoIcons.ellipsis_vertical,
+                size: 16,
+                color: Palette.sage.withValues(alpha: swap == SwapMark.none ? 0.7 : 1),
+              ),
             ],
           ],
         ),
@@ -754,7 +1028,8 @@ class _PositionBubble extends StatelessWidget {
 }
 
 class EmptyQueueHint extends StatelessWidget {
-  const EmptyQueueHint({super.key});
+  const EmptyQueueHint({super.key, required this.isHost});
+  final bool isHost;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -771,94 +1046,189 @@ class EmptyQueueHint extends StatelessWidget {
             const SizedBox(height: 8),
             Text('No one in line', style: T.headline),
             const SizedBox(height: 2),
-            Text('Join the queue to grab the next slot.', style: T.caption, textAlign: TextAlign.center),
+            Text(
+              isHost ? 'Guests on this Wi-Fi can join from their phones.' : 'Join the queue to grab the next slot.',
+              style: T.caption,
+              textAlign: TextAlign.center,
+            ),
           ],
         ),
       );
 }
 
 // -----------------------------------------------------------------------------
-// History
+// Completed
 
-class HistoryCard extends StatelessWidget {
-  const HistoryCard({super.key, required this.st, required this.session});
+/// Meetings finished in this room, newest first. The newest one can arrive
+/// with a flourish (it's where a swiped-away meeting lands).
+class CompletedCard extends StatelessWidget {
+  const CompletedCard({
+    super.key,
+    required this.st,
+    required this.session,
+    required this.anchorKey,
+    this.landingId,
+    this.onTapEntry,
+  });
+
   final RoomState st;
   final RoomSession session;
 
+  /// Sits right where the newest row goes: the target of the completing flight.
+  final GlobalKey anchorKey;
+
+  /// A meeting still flying in: its row waits for it, then appears.
+  final String? landingId;
+
+  /// Admin only: plan the next meeting for this person.
+  final void Function(QueueEntry entry)? onTapEntry;
+
+  static const double rowHeight = 64;
+
   @override
   Widget build(BuildContext context) {
-    final done = st.history.where((e) => e.status == EntryStatus.done && e.actual != null).toList();
-    if (st.history.isEmpty) return const SizedBox.shrink();
+    final done = st.completed.where((e) => e.actual != null).toList();
     final avg = done.isEmpty
         ? Duration.zero
         : Duration(seconds: done.map((e) => e.actual!.inSeconds).reduce((a, b) => a + b) ~/ done.length);
-    final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
     return Glass(
       radius: 30,
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Text('Recent', style: T.headline.copyWith(fontSize: 18)),
-              const Spacer(),
+              Text('Completed', style: T.headline.copyWith(fontSize: 18)),
+              const SizedBox(width: 8),
               if (done.isNotEmpty)
-                Text('${done.length} done · avg ${fmtElapsed(avg)}', style: T.caption),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Palette.mint.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text('${done.length}', style: T.caption.copyWith(color: Palette.mint, fontWeight: FontWeight.w700)),
+                ),
+              const Spacer(),
+              if (done.isNotEmpty) Text('avg ${fmtElapsed(avg)}', style: T.caption),
             ],
           ),
-          const SizedBox(height: 14),
-          for (final e in st.history.take(6))
+          const SizedBox(height: 12),
+          SizedBox(key: anchorKey, height: 0, width: double.infinity),
+          if (done.isEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: Row(
-                children: [
-                  Opacity(
-                    opacity: e.status == EntryStatus.done ? 1 : 0.5,
-                    child: Avatar(member: e.member, size: 32),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(e.member.id == session.selfId ? 'You' : e.member.name,
-                            maxLines: 1, overflow: TextOverflow.ellipsis, style: T.callout),
-                        Text(
-                          switch (e.status) {
-                            EntryStatus.done => 'Took ${fmtElapsed(e.actual!)} · planned ${fmtMinutes(e.minutes)}',
-                            EntryStatus.left => 'Left the queue',
-                            _ => 'Removed by host',
-                          },
-                          style: T.caption.copyWith(fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (e.status == EntryStatus.done) ...[
-                    _RatioBar(ratio: e.actual!.inSeconds / max(1, e.planned.inSeconds)),
-                    const SizedBox(width: 10),
-                  ],
-                  if (e.endedAt != null)
-                    Text(fmtTime(session.toLocal(e.endedAt!), use24h: use24h),
-                        style: T.caption.copyWith(fontSize: 12, fontFeatures: T.tabular)),
-                ],
+              child: Text(
+                session.isHost
+                    ? 'Swipe a meeting right to complete it — it’ll land here.'
+                    : 'Finished meetings show up here.',
+                style: T.caption,
               ),
             ),
+          for (final e in done.take(8)) _row(context, e),
         ],
       ),
     );
   }
+
+  Widget _row(BuildContext context, QueueEntry e) {
+    final isMe = e.member.id == session.selfId;
+    final row = Pressable(
+      onTap: onTapEntry == null ? null : () => onTapEntry!(e),
+      pressedScale: 0.97,
+      haptic: onTapEntry != null,
+      dimWhenDisabled: false,
+      child: SizedBox(
+        height: rowHeight,
+        child: Row(
+          children: [
+            Avatar(member: e.member, size: 36),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(isMe ? 'You' : e.member.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.callout),
+                  const SizedBox(height: 2),
+                  if (e.next.isNotEmpty)
+                    Row(
+                      children: [
+                        const Icon(CupertinoIcons.calendar, size: 12, color: Palette.mint),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text('Next: ${e.next}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: T.caption.copyWith(fontSize: 12, color: Palette.mint)),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      'Took ${fmtElapsed(e.actual!)} · asked ${fmtMinutes(e.minutes)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: T.caption.copyWith(fontSize: 12),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (onTapEntry != null && e.next.isEmpty)
+              const Tag('PLAN NEXT', icon: CupertinoIcons.calendar_badge_plus)
+            else ...[
+              // The planned next meeting needs the room more than the bar does.
+              if (e.next.isEmpty) ...[
+                _RatioBar(ratio: e.actual!.inSeconds / max(1, e.planned.inSeconds)),
+                const SizedBox(width: 10),
+              ],
+              Text(fmtTime(session.toLocal(e.endedAt!), use24h: _use24h(context)),
+                  style: T.caption.copyWith(fontSize: 12, fontFeatures: T.tabular)),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (e.id != landingId) return KeyedSubtree(key: ValueKey(e.id), child: row);
+    // Appears as the flying card touches down, then glows for a moment.
+    return KeyedSubtree(
+      key: ValueKey(e.id),
+      child: row
+          .animate()
+          .fadeIn(delay: 720.ms, duration: 260.ms)
+          .scaleXY(begin: 0.92, end: 1, delay: 720.ms, duration: 420.ms, curve: Curves.easeOutBack)
+          .then(delay: 120.ms)
+          .shimmer(duration: 900.ms, color: Palette.mint),
+    );
+  }
 }
 
-/// Actual vs. planned — fills past the marker when someone ran over.
+/// Small card that flies from the meeting into "Completed".
+class CompletedGhost extends StatelessWidget {
+  const CompletedGhost({super.key, required this.entry});
+  final QueueEntry entry;
+
+  @override
+  Widget build(BuildContext context) => FittedBox(
+        fit: BoxFit.contain,
+        child: SizedBox(
+          width: 340,
+          height: 92,
+          child: MeetingTile(entry: entry, completed: true),
+        ),
+      );
+}
+
+/// Actual vs. asked-for time: fills past the marker when someone ran over.
 class _RatioBar extends StatelessWidget {
   const _RatioBar({required this.ratio});
   final double ratio;
 
   @override
   Widget build(BuildContext context) {
-    const w = 54.0;
+    const w = 48.0;
     final fill = (ratio / 1.5).clamp(0.04, 1.0);
     return SizedBox(
       width: w,
@@ -882,7 +1252,7 @@ class _RatioBar extends StatelessWidget {
               ),
             ),
           ),
-          // Marker at 100% of plan.
+          // Marker at 100% of what was asked for.
           Positioned(
             left: w / 1.5 - 1,
             top: -1,
@@ -905,6 +1275,7 @@ class RoomDock extends StatelessWidget {
     required this.session,
     required this.onJoin,
     required this.onEditMine,
+    required this.onInvite,
     this.inline = false,
   });
 
@@ -912,52 +1283,12 @@ class RoomDock extends StatelessWidget {
   final RoomSession session;
   final VoidCallback onJoin;
   final void Function(QueueEntry mine) onEditMine;
+  final VoidCallback onInvite;
   final bool inline;
 
   @override
   Widget build(BuildContext context) {
-    final mine = st.entryOf(session.selfId);
-    final String key;
-    final Widget content;
-    if (mine == null) {
-      key = 'join';
-      content = PrimaryButton(label: 'Join the queue', icon: CupertinoIcons.add, onTap: onJoin);
-    } else if (mine.isActive) {
-      key = 'active';
-      content = const _DockStatus(
-        icon: CupertinoIcons.timer,
-        title: 'You’re in session',
-        subtitle: 'Hold the button above when you’re done',
-      );
-    } else {
-      key = 'waiting';
-      content = TickBuilder(
-        interval: const Duration(seconds: 5),
-        builder: (context) {
-          final pos = st.positionOf(session.selfId) ?? 0;
-          final up = pos == 1 && st.active == null;
-          final eta = st.schedule(session.now()).etas[mine.id];
-          return Row(
-            children: [
-              Expanded(
-                child: _DockStatus(
-                  icon: up ? CupertinoIcons.sparkles : CupertinoIcons.person_crop_circle_badge_checkmark,
-                  title: up ? 'It’s your turn!' : 'You’re #$pos in line',
-                  subtitle: up
-                      ? 'Tap start above when you head in'
-                      : eta == null
-                          ? ''
-                          : 'Around ${fmtTime(session.toLocal(eta), use24h: MediaQuery.alwaysUse24HourFormatOf(context))} · ${fmtFromNow(eta.difference(session.now()))}',
-                ),
-              ),
-              const SizedBox(width: 8),
-              GlassButton(label: 'Edit', icon: CupertinoIcons.slider_horizontal_3, onTap: () => onEditMine(mine)),
-            ],
-          );
-        },
-      );
-    }
-
+    final (key, content) = session.isHost ? _admin(context) : _guest(context);
     final switcher = AnimatedSwitcher(
       duration: const Duration(milliseconds: 500),
       switchInCurve: Curves.easeOutCubic,
@@ -983,6 +1314,125 @@ class RoomDock extends StatelessWidget {
         ),
       ),
     ).animate(delay: 300.ms).moveY(begin: 130, end: 0, duration: 800.ms, curve: Curves.easeOutBack).fadeIn();
+  }
+
+  (String, Widget) _admin(BuildContext context) {
+    final a = st.active;
+    final Widget status;
+    final String key;
+    if (a != null) {
+      key = 'admin-active';
+      status = _DockStatus(
+        icon: CupertinoIcons.hand_draw_fill,
+        title: 'Meeting with ${a.member.firstName}',
+        subtitle: 'Swipe their card right when done',
+      );
+    } else if (st.waiting.isNotEmpty) {
+      key = 'admin-waiting';
+      status = TickBuilder(
+        interval: const Duration(seconds: 15),
+        builder: (context) {
+          final left = st.minutesLeft(session.now());
+          final until = fmtTime(session.toLocal(st.availableUntil), use24h: _use24h(context));
+          return _DockStatus(
+            icon: CupertinoIcons.person_2_fill,
+            title: '${st.waiting.length} in line',
+            subtitle: left < 1 ? 'Queue is full · until $until' : '${fmtMinutes(left)} still open · until $until',
+          );
+        },
+      );
+    } else {
+      key = 'admin-empty';
+      status = _DockStatus(
+        icon: CupertinoIcons.calendar,
+        title: 'No one in line yet',
+        subtitle: 'Available ${windowLabel(context, st, session)}',
+      );
+    }
+    return (
+      key,
+      Row(
+        children: [
+          Expanded(child: status),
+          const SizedBox(width: 8),
+          GlassButton(label: 'Invite', icon: CupertinoIcons.person_badge_plus, onTap: onInvite),
+        ],
+      ),
+    );
+  }
+
+  (String, Widget) _guest(BuildContext context) {
+    final mine = st.entryOf(session.selfId);
+    final with_ = meetingLabel(st);
+    if (mine == null) {
+      return (
+        'join',
+        TickBuilder(
+          interval: const Duration(seconds: 15),
+          builder: (context) {
+            final now = session.now();
+            if (st.hasEnded(now)) {
+              return _DockStatus(
+                icon: CupertinoIcons.moon_fill,
+                title: 'Availability has ended',
+                subtitle: '$with_ isn’t taking more meetings for now',
+              );
+            }
+            final left = st.minutesLeft(now);
+            if (left < 1) {
+              return _DockStatus(
+                icon: CupertinoIcons.hourglass_tophalf_fill,
+                title: 'The queue is full',
+                subtitle: '$with_’s available time is booked up',
+              );
+            }
+            return PrimaryButton(
+              label: 'Join the queue · ${fmtMinutes(left)} open',
+              icon: CupertinoIcons.add,
+              onTap: onJoin,
+            );
+          },
+        ),
+      );
+    }
+    if (mine.isActive) {
+      return (
+        'active',
+        _DockStatus(
+          icon: CupertinoIcons.person_crop_circle_fill_badge_checkmark,
+          title: 'You’re in your meeting',
+          subtitle: '$with_ will mark it complete',
+        ),
+      );
+    }
+    return (
+      'waiting',
+      TickBuilder(
+        interval: const Duration(seconds: 15),
+        builder: (context) {
+          final pos = st.positionOf(session.selfId) ?? 0;
+          final up = pos == 1 && st.active == null;
+          final eta = st.schedule(session.now()).etas[mine.id];
+          return Row(
+            children: [
+              Expanded(
+                child: _DockStatus(
+                  icon: up ? CupertinoIcons.sparkles : CupertinoIcons.person_crop_circle_badge_checkmark,
+                  title: up ? 'You’re next!' : 'You’re #$pos in line',
+                  subtitle: up
+                      ? '$with_ will call you in'
+                      : eta == null
+                          ? ''
+                          : 'Around ${fmtTime(session.toLocal(eta), use24h: _use24h(context))}',
+                ),
+              ),
+              const SizedBox(width: 8),
+              GlassButton(label: 'Edit', icon: CupertinoIcons.slider_horizontal_3, onTap: () => onEditMine(mine)),
+            ],
+          );
+        },
+      ),
+    );
   }
 }
 

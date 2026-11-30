@@ -14,7 +14,7 @@ import '../widgets/droplets.dart';
 import '../widgets/ripples.dart';
 import 'room_widgets.dart';
 
-/// Full-screen "You're up!" moment when the person ahead finishes.
+/// Full-screen "You're up!" moment when the admin starts my meeting.
 Future<void> showYourTurn(NavigatorState nav, {required RoomSession session, required QueueEntry entry}) =>
     nav.push(_YourTurnRoute(session, entry));
 
@@ -100,10 +100,10 @@ class _YourTurnOverlayState extends State<_YourTurnOverlay> {
     }
   }
 
-  /// Dismiss automatically if it's no longer my turn (host skipped / started me).
+  /// Dismiss automatically once my meeting is no longer the one in progress.
   void _check() {
     final st = s.state;
-    if (st == null || st.upNext?.member.id != s.selfId || s.status == LinkStatus.ended) _close();
+    if (st == null || st.active?.id != widget.entry.id || s.status == LinkStatus.ended) _close();
   }
 
   void _close() {
@@ -115,8 +115,7 @@ class _YourTurnOverlayState extends State<_YourTurnOverlay> {
   @override
   Widget build(BuildContext context) {
     final st = s.state;
-    final with_ = st == null ? 'The room' : meetingLabel(st);
-    final someoneBehind = (st?.waiting.length ?? 0) > 1;
+    final with_ = st == null ? 'The admin' : meetingLabel(st);
     return Material(
       type: MaterialType.transparency,
       child: Stack(
@@ -147,38 +146,16 @@ class _YourTurnOverlayState extends State<_YourTurnOverlay> {
                           .shimmer(duration: 1500.ms, color: Colors.white),
                       const SizedBox(height: 10),
                       Text(
-                        '$with_ is free now.\nHead in and start your ${widget.entry.minutes} min.',
+                        '$with_ is ready for you.\nHead in now — your meeting has started.',
                         textAlign: TextAlign.center,
                         style: T.body.copyWith(fontSize: 17, color: Palette.mint.withValues(alpha: 0.8)),
                       ).animate(delay: 250.ms).fadeIn(duration: 500.ms).moveY(begin: 10, end: 0),
                       const SizedBox(height: 32),
                       PrimaryButton(
-                        label: 'I’m heading in',
+                        label: 'On my way',
                         icon: CupertinoIcons.arrow_right,
-                        onTap: () {
-                          s.send('start', {'id': widget.entry.id});
-                          _close();
-                        },
+                        onTap: _close,
                       ).animate(delay: 400.ms).fadeIn().moveY(begin: 20, end: 0, curve: Curves.easeOutBack),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(child: GlassButton(label: 'In a minute', expand: true, onTap: _close)),
-                          if (someoneBehind) ...[
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: GlassButton(
-                                label: 'Let next go',
-                                expand: true,
-                                onTap: () {
-                                  s.send('move', {'id': widget.entry.id, 'delta': 1});
-                                  _close();
-                                },
-                              ),
-                            ),
-                          ],
-                        ],
-                      ).animate(delay: 520.ms).fadeIn().moveY(begin: 20, end: 0, curve: Curves.easeOutBack),
                     ],
                   ),
                 ),

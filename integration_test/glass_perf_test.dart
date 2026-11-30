@@ -9,15 +9,16 @@
 //
 // Prints one "PERF ..." line per scenario and captures PNGs to tmp/caps/ in
 // the app container (see tour_helpers.capture).
-import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
 
 import 'package:call_slot/main.dart' as app;
 import 'package:call_slot/models/member.dart';
+import 'package:call_slot/net/client_session.dart';
 import 'package:call_slot/net/host_session.dart';
+import 'package:call_slot/net/net_utils.dart';
+import 'package:call_slot/net/room_session.dart';
 import 'package:call_slot/ui/widgets/avatar.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -85,21 +86,7 @@ Future<void> measure(WidgetTester t, String label, Future<void> Function() body)
       '| raster ${stats(raster)} | build ${stats(build)} | >16.7ms $slow');
 }
 
-/// Where screenshots go. On a simulator, pass a Mac folder with
-/// `--dart-define=CAPS_DIR=/some/dir`, since `flutter test` uninstalls the app
-/// (and its tmp folder) when it finishes.
-const _capsDir = String.fromEnvironment('CAPS_DIR');
-
-Future<void> shot(WidgetTester t, String name) async {
-  if (_capsDir.isEmpty) return capture(t, name);
-  final view = t.binding.renderViews.first;
-  final layer = view.debugLayer! as OffsetLayer;
-  final image = await layer.toImage(Offset.zero & view.flutterView.physicalSize);
-  final bytes = await image.toByteData(format: ImageByteFormat.png);
-  File('$_capsDir/$name.png')
-    ..parent.createSync(recursive: true)
-    ..writeAsBytesSync(bytes!.buffer.asUint8List());
-}
+Future<void> shot(WidgetTester t, String name) => capture(t, name);
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
@@ -115,7 +102,7 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 500));
     FocusManager.instance.primaryFocus?.unfocus();
     await pumpFor(t, const Duration(milliseconds: 600));
-    await t.tap(find.text('Get started'));
+    await t.tap(find.text('Continue as guest'));
     await pumpFor(t, const Duration(milliseconds: 2500));
 
     // A few rooms "elsewhere on the Wi-Fi" so the lobby has cards to render.
@@ -133,10 +120,17 @@ void main() {
           meetingWith: who,
         ),
     ];
-    // One busy room, so a card shows a live countdown.
-    hosts[1]
-      ..send('join', {'minutes': 10})
-      ..send('start', {'id': hosts[1].state.entryOf('host-Standup')!.id});
+    // One busy room, so a card shows someone in a meeting.
+    final guest = ClientSession(
+      self: const Member(id: 'bot-guest', name: 'Ana Lopez'),
+      candidates: [wsUri('127.0.0.1', hosts[1].port)],
+      displayName: '',
+      displayEmoji: '',
+    )..connect();
+    await pumpUntil(t, () => guest.status == LinkStatus.live, what: 'bot guest connected');
+    guest.send('join', {'minutes': 10});
+    await pumpUntil(t, () => hosts[1].state.entryOf('bot-guest') != null, what: 'bot guest queued');
+    hosts[1].send('start', {'id': hosts[1].state.entryOf('bot-guest')!.id});
 
     final discovery = controllerOf(t).discovery;
     await pumpUntil(t, () => discovery.rooms.length >= hosts.length && discovery.rooms.every((r) => r.info != null),
@@ -169,6 +163,7 @@ void main() {
     await shot(t, 'glass_room');
     await measure(t, 'room idle', () => idle(const Duration(seconds: 4)));
 
+    await guest.close();
     for (final h in hosts) {
       await h.close();
     }

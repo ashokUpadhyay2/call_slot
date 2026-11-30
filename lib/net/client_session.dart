@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show listEquals;
 
+import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
@@ -41,6 +42,9 @@ class ClientSession extends RoomSession {
   bool _connecting = false;
   bool _everLive = false;
   int _failures = 0;
+
+  /// Waiting for the host's answer to a history request.
+  Completer<List<MeetingRecord>>? _history;
 
   /// New addresses arrived mid-attempt: retry immediately instead of backing off.
   bool _kick = false;
@@ -181,6 +185,15 @@ class ClientSession extends RoomSession {
         notifyListeners();
       case 'event':
         if (!_events.isClosed) _events.add(RoomEvent.fromJson(msg));
+      case 'history':
+        final pending = _history;
+        _history = null;
+        if (pending != null && !pending.isCompleted) {
+          pending.complete([
+            for (final r in (msg['items'] as List? ?? const []))
+              if (r is Map) MeetingRecord.fromJson(Map<String, dynamic>.from(r)),
+          ]);
+        }
       case 'error':
         if (!_events.isClosed) {
           _events.add(RoomEvent(kind: 'error', title: (msg['message'] as String?) ?? 'Something went wrong'));
@@ -222,6 +235,20 @@ class ClientSession extends RoomSession {
       return;
     }
     ws.add(jsonEncode({...payload, 't': type}));
+  }
+
+  @override
+  Future<List<MeetingRecord>> fetchHistory() {
+    final ws = _ws;
+    if (ws == null || _status != LinkStatus.live) {
+      return Future.error(StateError('Not connected to the room'));
+    }
+    final pending = _history ??= Completer<List<MeetingRecord>>();
+    ws.add(jsonEncode({'t': 'get_history'}));
+    return pending.future.timeout(const Duration(seconds: 6), onTimeout: () {
+      if (identical(_history, pending)) _history = null;
+      throw TimeoutException('The host didn’t answer');
+    });
   }
 
   @override

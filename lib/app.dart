@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'app_controller.dart';
 import 'models/room_event.dart';
@@ -10,6 +9,7 @@ import 'models/room_state.dart';
 import 'theme/app_theme.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/screens/onboarding_screen.dart';
+import 'ui/screens/room_widgets.dart' show meetingLabel;
 import 'ui/screens/your_turn_overlay.dart';
 import 'ui/widgets/island.dart';
 import 'ui/widgets/liquid_background.dart';
@@ -38,7 +38,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     _subs = [
       c.events.listen(_onEvent),
       c.turnCalls.listen(_onTurn),
-      c.timeUp.listen(_onTimeUp),
     ];
   }
 
@@ -61,7 +60,25 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     final s = c.session;
     if (s == null) return;
     final mine = e.actorId == s.selfId;
-    if (e.kind == 'called' && e.targetId == s.selfId) return; // the full-screen overlay handles this
+    final aboutMe = e.targetId == s.selfId;
+    switch (e.kind) {
+      // Meant for one person only.
+      case 'swap_request' || 'swap_declined' || 'next' when !aboutMe:
+        return;
+      // The full-screen "You're up!" handles this.
+      case 'started' when aboutMe:
+        return;
+      case 'called' when aboutMe:
+        final st = s.state;
+        Island.show(
+          rootOverlay,
+          title: 'You’re next!',
+          subtitle: '${st == null ? 'The admin' : meetingLabel(st)} will call you in shortly',
+          icon: CupertinoIcons.sparkles,
+          hold: const Duration(seconds: 4),
+        );
+        return;
+    }
     if (!e.isError && mine) return; // you already saw your own action happen
     Island.show(rootOverlay, title: e.title, subtitle: e.subtitle, icon: _eventIcon(e.kind));
   }
@@ -71,8 +88,11 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         'left' || 'removed' => CupertinoIcons.person_badge_minus_fill,
         'started' => CupertinoIcons.phone_fill,
         'finished' => CupertinoIcons.checkmark_alt,
-        'moved' => CupertinoIcons.arrow_up_arrow_down,
-        'extended' => CupertinoIcons.timer,
+        'moved' || 'swapped' => CupertinoIcons.arrow_up_arrow_down,
+        'swap_request' => CupertinoIcons.arrow_2_squarepath,
+        'swap_declined' => CupertinoIcons.xmark_circle_fill,
+        'next' => CupertinoIcons.calendar_badge_plus,
+        'window' => CupertinoIcons.calendar,
         'presence' => CupertinoIcons.person_fill,
         'error' => CupertinoIcons.exclamationmark_circle_fill,
         _ => CupertinoIcons.bell_fill,
@@ -85,17 +105,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     showYourTurn(nav, session: s, entry: entry);
   }
 
-  void _onTimeUp(QueueEntry entry) {
-    HapticFeedback.heavyImpact();
-    Island.show(
-      rootOverlay,
-      title: 'Your ${entry.minutes} min are up',
-      subtitle: 'Hold “done” when you wrap up — or add time',
-      icon: CupertinoIcons.timer,
-      hold: const Duration(seconds: 4),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return AppScope(
@@ -106,7 +115,7 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         builder: (context, child) => LiquidBackground(child: child!),
-        home: c.profile == null ? const OnboardingScreen() : const HomeScreen(),
+        home: c.signedIn ? const HomeScreen() : const OnboardingScreen(),
       ),
     );
   }

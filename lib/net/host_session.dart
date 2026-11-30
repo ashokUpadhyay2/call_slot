@@ -7,7 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/ids.dart';
+import '../core/meeting_log.dart';
 import '../core/room_engine.dart';
+import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
@@ -18,14 +20,26 @@ import 'room_session.dart';
 /// Runs the room: a small HTTP + WebSocket server on the local network,
 /// advertised over Bonjour / mDNS so teammates on the same Wi-Fi find it.
 ///
-/// Only connections from private/local addresses are accepted.
+/// Only connections from private/local addresses are accepted. The device
+/// hosting a room is the admin's: it alone can start and complete meetings.
 class HostSession extends RoomSession {
-  HostSession._(this._engine, this._self, this._onPersist, this._advertise);
+  HostSession._(this._engine, this._self, this._onPersist, this._advertise, this._log) {
+    // Meetings already in a restored room were logged when they happened.
+    for (final e in _engine.state.history) {
+      _logged[e.id] = e;
+    }
+  }
 
   final RoomEngine _engine;
   Member _self;
   final void Function(RoomState? state)? _onPersist;
   final bool _advertise;
+
+  /// Where completed meetings are kept across rooms (the admin's history).
+  final MeetingLog? _log;
+
+  /// Last version of each finished entry written to [_log].
+  final Map<String, QueueEntry> _logged = {};
 
   HttpServer? _server;
   BonsoirBroadcast? _broadcast;
@@ -53,10 +67,14 @@ class HostSession extends RoomSession {
     String name = '',
     String emoji = '💬',
     String meetingWith = '',
+    DateTime? availableFrom,
+    int availableMinutes = 120,
     RoomState? restore,
+    MeetingLog? log,
     void Function(RoomState? state)? onPersist,
     bool advertise = true,
   }) async {
+    final now = DateTime.now();
     final initial = restore?.copyWith(host: self) ??
         RoomState(
           id: newId(),
@@ -64,9 +82,11 @@ class HostSession extends RoomSession {
           emoji: emoji,
           meetingWith: meetingWith,
           host: self,
-          createdAt: DateTime.now(),
+          createdAt: now,
+          availableFrom: availableFrom ?? now,
+          availableMinutes: availableMinutes,
         );
-    final session = HostSession._(RoomEngine(initial), self, onPersist, advertise);
+    final session = HostSession._(RoomEngine(initial), self, onPersist, advertise, log);
     await session._start();
     return session;
   }
@@ -283,7 +303,22 @@ class HostSession extends RoomSession {
       return;
     }
     if (msg['t'] == 'hello') {
-      final member = Member.fromJson(Map<String, dynamic>.from(msg['member'] as Map));
+      final Member member;
+      try {
+        member = Member.fromJson(Map<String, dynamic>.from(msg['member'] as Map));
+      } catch (_) {
+        return;
+      }
+      final version = (msg['v'] as num?)?.toInt() ?? 1;
+      if (version < kProtocolVersion) {
+        _reject(ws, 'Update Call Slot to join this room');
+        return;
+      }
+      if (member.id == _self.id) {
+        // Admin powers come from the host's own id: never let a guest claim it.
+        _reject(ws, 'You can’t join your own room from another device');
+        return;
+      }
       final wasOnline = _engine.isOnline(member.id);
       _clients[ws] = member;
       _refreshOnline();
@@ -299,7 +334,49 @@ class HostSession extends RoomSession {
     }
     final member = _clients[ws];
     if (member == null) return; // Must say hello first.
+    if (msg['t'] == 'get_history') {
+      _safeAdd(ws, jsonEncode({
+        't': 'history',
+        'items': [for (final r in _historyFor(member.id)) r.toJson()],
+      }));
+      return;
+    }
     _handle(member.id, msg, replyTo: ws);
+  }
+
+  void _reject(WebSocket ws, String message) {
+    _safeAdd(ws, jsonEncode({'t': 'error', 'message': message}));
+    _safeAdd(ws, jsonEncode({'t': 'closed'}));
+    _clients.remove(ws);
+    unawaited(ws.close().catchError((_) {}));
+  }
+
+  /// Everything for the admin; for a guest, other people's topics are left out.
+  List<MeetingRecord> _historyFor(String memberId) {
+    final all = _log?.records ??
+        [for (final e in state.completed) if (e.actual != null) MeetingRecord.fromEntry(e, state)];
+    return [
+      for (final r in all.take(600))
+        if (memberId == _self.id || r.guestId == memberId || r.note.isEmpty) r else r.copyWith(note: ''),
+    ];
+  }
+
+  @override
+  Future<List<MeetingRecord>> fetchHistory() async => _historyFor(_self.id);
+
+  /// Copies finished meetings (and later edits, like a planned next meeting)
+  /// into the admin's long-term history.
+  void _syncLog() {
+    final log = _log;
+    if (log == null) return;
+    final st = state;
+    for (final e in st.history) {
+      if (!e.isDone || e.startedAt == null || e.endedAt == null) continue;
+      final prev = _logged[e.id];
+      if (prev != null && prev.next == e.next && prev.note == e.note && prev.member.name == e.member.name) continue;
+      _logged[e.id] = e;
+      log.upsert(MeetingRecord.fromEntry(e, st));
+    }
   }
 
   void _drop(WebSocket ws) {
@@ -349,6 +426,7 @@ class HostSession extends RoomSession {
     _clients.forEach((ws, member) {
       if (member != null) _safeAdd(ws, payload);
     });
+    _syncLog();
     _persist();
     notifyListeners();
   }
@@ -375,6 +453,7 @@ class HostSession extends RoomSession {
     final st = state;
     final a = st.active;
     final next = st.waiting.firstOrNull;
+    final now = DateTime.now();
     return {
       'id': st.id,
       'name': st.name,
@@ -388,12 +467,13 @@ class HostSession extends RoomSession {
               'name': a.member.name,
               'id': a.member.id,
               'startedAt': a.startedAt!.millisecondsSinceEpoch,
-              'minutes': a.minutes,
             },
       'next': next?.member.name,
       'waiting': st.waiting.length,
-      'freeAt': st.schedule(DateTime.now()).freeAt.millisecondsSinceEpoch,
-      'now': DateTime.now().millisecondsSinceEpoch,
+      'from': st.availableFrom.millisecondsSinceEpoch,
+      'until': st.availableUntil.millisecondsSinceEpoch,
+      'left': st.minutesLeft(now),
+      'now': now.millisecondsSinceEpoch,
     };
   }
 

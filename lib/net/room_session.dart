@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
@@ -33,6 +34,10 @@ abstract class RoomSession extends ChangeNotifier {
   DateTime toLocal(DateTime hostTime) => hostTime.subtract(clockOffset);
 
   void send(String type, [Map<String, dynamic> payload = const {}]);
+
+  /// Past meetings with this room's admin, newest first. Guests get them from
+  /// the host; other people's topics are left out.
+  Future<List<MeetingRecord>> fetchHistory();
 
   /// Leave the room. For the host, [end] closes the room for everyone.
   Future<void> close({bool end = true});

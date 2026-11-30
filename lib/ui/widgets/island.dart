@@ -113,7 +113,8 @@ class _IslandViewState extends State<_IslandView> with SingleTickerProviderState
           top: hasIsland ? lerpDouble(11, restTop, expand)! : restTop,
           left: 0,
           right: 0,
-          child: child!,
+          // Purely informational: never block the header buttons beneath it.
+          child: IgnorePointer(child: child!),
         );
       },
       child: Center(

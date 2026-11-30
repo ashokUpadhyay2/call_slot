@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:call_slot/core/meeting_log.dart';
 import 'package:call_slot/models/member.dart';
 import 'package:call_slot/models/room_event.dart';
 import 'package:call_slot/net/client_session.dart';
@@ -21,52 +23,106 @@ Future<void> until(bool Function() condition, {Duration timeout = const Duration
 void main() {
   const host = Member(id: 'host', name: 'Priya');
   const ana = Member(id: 'ana', name: 'Ana');
+  const ben = Member(id: 'ben', name: 'Ben');
 
-  test('a guest joins over WebSocket, queues, and gets called', () async {
+  ClientSession guest(Member m, List<Uri> candidates) =>
+      ClientSession(self: m, candidates: candidates, displayName: 'Room', displayEmoji: '☕️');
+
+  test('guests queue over WebSocket; only the admin starts and completes meetings', () async {
+    final log = MeetingLog();
     final h = await HostSession.create(
       self: host,
       name: 'Manager 1:1s',
       emoji: '☕️',
       meetingWith: 'Priya',
+      availableMinutes: 60,
+      log: log,
       advertise: false,
     );
-    final c = ClientSession(
-      self: ana,
-      candidates: [wsUri('10.255.255.1', h.port), wsUri('127.0.0.1', h.port)], // first one is unreachable
-      displayName: 'Manager 1:1s',
-      displayEmoji: '☕️',
-    );
+    final c = guest(ana, [wsUri('10.255.255.1', h.port), wsUri('127.0.0.1', h.port)]); // first is unreachable
+    final c2 = guest(ben, [wsUri('127.0.0.1', h.port)]);
     final guestEvents = <RoomEvent>[];
     c.events.listen(guestEvents.add);
     unawaited(c.connect());
+    unawaited(c2.connect());
 
-    await until(() => c.status == LinkStatus.live, timeout: const Duration(seconds: 10));
+    await until(() => c.status == LinkStatus.live && c2.status == LinkStatus.live,
+        timeout: const Duration(seconds: 10));
     expect(c.state!.name, 'Manager 1:1s');
-    await until(() => h.state.online.length == 2);
+    expect(c.state!.availableMinutes, 60);
+    await until(() => h.state.online.length == 3);
 
-    // Host queues first, guest second.
-    h.send('join', {'minutes': 10});
     c.send('join', {'minutes': 15, 'note': 'Promo'});
+    await until(() => (c.state?.waiting.length ?? 0) == 1);
+    c2.send('join', {'minutes': 45, 'note': 'Private'});
     await until(() => (c.state?.waiting.length ?? 0) == 2);
-    expect(c.state!.positionOf('ana'), 2);
+    expect(c.state!.isFull(c.now()), isTrue);
 
-    // Guest can't start out of turn — gets an error event.
+    // Guests can't start or finish meetings.
     c.send('start', {'id': c.state!.entryOf('ana')!.id});
     await until(() => guestEvents.any((e) => e.isError));
+    expect(h.state.active, isNull);
 
-    h.send('start', {'id': h.state.entryOf('host')!.id});
-    await until(() => c.state?.active?.member.id == 'host');
+    h.send('start', {'id': h.state.entryOf('ana')!.id});
+    await until(() => c.state?.active?.member.id == 'ana');
+    final errors = guestEvents.where((e) => e.isError).length;
+    c.send('finish', {'id': c.state!.active!.id});
+    await until(() => guestEvents.where((e) => e.isError).length > errors);
+    expect(h.state.active?.member.id, 'ana');
+
     h.send('finish', {'id': h.state.active!.id});
-    await until(() => c.state?.upNext?.member.id == 'ana');
-    await until(() => guestEvents.any((e) => e.kind == 'called' && e.targetId == 'ana'));
+    await until(() => c.state?.upNext?.member.id == 'ben');
+    expect(log.records.single.guestName, 'Ana');
 
-    c.send('start', {'id': c.state!.entryOf('ana')!.id});
-    await until(() => h.state.active?.member.id == 'ana');
+    // The admin plans a follow-up; it lands in the log and Ana hears about it.
+    h.send('set_next', {'id': log.records.single.id, 'text': 'Next week'});
+    await until(() => guestEvents.any((e) => e.kind == 'next' && e.targetId == 'ana'));
+    expect(log.records.single.next, 'Next week');
 
-    // Host ends the room — guest is told.
+    // Ben finishes too, then each guest asks for history.
+    h.send('start', {'id': h.state.upNext!.id});
+    h.send('finish', {'id': h.state.active!.id});
+    final forAna = await c.fetchHistory();
+    expect(forAna.map((r) => r.guestName), ['Ben', 'Ana']);
+    expect(forAna.firstWhere((r) => r.guestId == 'ana').note, 'Promo');
+    expect(forAna.firstWhere((r) => r.guestId == 'ben').note, isEmpty); // not Ana's to see
+    expect((await h.fetchHistory()).firstWhere((r) => r.guestId == 'ben').note, 'Private');
+
+    // Host ends the room — guests are told.
     await h.close();
-    await until(() => c.status == LinkStatus.ended);
+    await until(() => c.status == LinkStatus.ended && c2.status == LinkStatus.ended);
     await c.close();
+    await c2.close();
+  });
+
+  test('a guest cannot take over the admin’s identity', () async {
+    final h = await HostSession.create(self: host, name: 'Standup', advertise: false);
+    final impostor = guest(const Member(id: 'host', name: 'Not Priya'), [wsUri('127.0.0.1', h.port)]);
+    final events = <RoomEvent>[];
+    impostor.events.listen(events.add);
+    try {
+      unawaited(impostor.connect());
+      await until(() => impostor.status == LinkStatus.ended);
+      expect(events.any((e) => e.isError), isTrue);
+      expect(h.state.online.map((m) => m.name), ['Priya']);
+    } finally {
+      await impostor.close();
+      await h.close();
+    }
+  });
+
+  test('guests on an older app version are turned away', () async {
+    final h = await HostSession.create(self: host, name: 'Standup', advertise: false);
+    final ws = await WebSocket.connect(wsUri('127.0.0.1', h.port).toString());
+    try {
+      ws.add(jsonEncode({'t': 'hello', 'v': 1, 'member': ana.toJson()}));
+      final replies = await ws.map((m) => jsonDecode(m as String)['t']).take(2).toList();
+      expect(replies, ['error', 'closed']);
+      expect(h.state.online.length, 1);
+    } finally {
+      await ws.close();
+      await h.close();
+    }
   });
 
   test('isPrivateAddress only admits local ranges', () async {

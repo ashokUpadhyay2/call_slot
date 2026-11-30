@@ -1,10 +1,36 @@
 # Call Slot
 
-Take turns, not queues. A local-network "room" where teammates line up to talk
-to someone (e.g. your manager): everyone joins from their own phone or iPad,
-says roughly how long they need, and gets called in when it's their turn.
+Take turns, not queues. A local-network "room" where guests line up to meet
+someone (e.g. their manager): the **admin** opens a room for the time they're
+available, guests join from their own phone or iPad with the time they need,
+and the admin calls each one in.
 
-No chat, no calls, no accounts, no cloud. Rooms only exist on your Wi-Fi.
+No chat, no calls, no cloud. Guests need no account; admins sign in on their
+own device. Rooms only exist on your Wi-Fi.
+
+## Roles
+
+| | Guest (name only, no sign-in) | Admin (signs in on their device) |
+|---|---|---|
+| Create a room, set availability | | ✓ |
+| Join the queue with the time needed | ✓ | |
+| Swap slots with another guest (both agree) | ✓ | |
+| Start a meeting / swipe it to complete | | ✓ |
+| Plan a tentative next meeting | | ✓ |
+| See meeting history by guest name | ✓ (this room's admin) | ✓ (everything on the device) |
+
+**Admin login** is local to the device: the first admin on a device sets up a
+username and password (stored as a salted PBKDF2-SHA256 hash, never sent
+anywhere). Because there is no server, by default *any* device can set up its
+own admin. To restrict who can become an admin, build with an organisation
+code, which is then required to set one up:
+
+```bash
+flutter build ios --dart-define=ADMIN_SETUP_CODE=your-code
+```
+
+Forgot the password? Delete and reinstall the app on that device (this also
+clears its meeting history).
 
 ## How it works
 
@@ -23,10 +49,21 @@ No chat, no calls, no accounts, no cloud. Rooms only exist on your Wi-Fi.
   Bonjour/mDNS, so it shows up automatically in teammates' lobbies.
 - **Local-only by design.** The host rejects any connection that doesn't come
   from a private address (10/8, 172.16/12, 192.168/16, link-local, loopback).
-- **The host is the source of truth.** Guests send actions (`join`, `start`,
-  `finish`, `move`, `extend`, `edit`, `leave`) and the host broadcasts the full
-  room state to everyone. Timers use the host's clock with offset correction,
-  so countdowns match on every device.
+- **The admin's device is the host and the source of truth.** Guests send
+  actions (`join`, `edit`, `leave`, `move`, `swap_request`, `swap_respond`,
+  `swap_cancel`) and the host applies them with the room rules in
+  `RoomEngine`, then broadcasts the full room state to everyone. Admin-only
+  actions (`start`, `finish`, `set_next`, `set_window`) are enforced there too,
+  and a guest can never claim the admin's identity. Times use the host's clock
+  with offset correction, so ETAs match on every device.
+- **Availability caps the queue.** A room has a window ("from 3:00 PM for 2
+  hours"). The queue — the meeting in progress plus everyone waiting — must
+  fit before the window ends, so joining (or asking for more time) is refused
+  once it's full. Meetings that end early free time up; time the admin spends
+  idle in the window is gone.
+- **History.** Every completed meeting is saved on the admin's device
+  (`MeetingLog`), across rooms and days. Guests fetch it from the host over
+  the same WebSocket (`get_history`); other guests' topics are left out.
 - **Resilient.** Guests reconnect automatically. The host saves the room to
   disk and can resume it after an app restart (the lobby shows a "Resume" card).
 - **Fallback.** If mDNS is blocked on your network, use "Join by address" (the
@@ -34,32 +71,45 @@ No chat, no calls, no accounts, no cloud. Rooms only exist on your Wi-Fi.
 
 ## The flow
 
-1. Everyone opens the app and picks a name + avatar.
-2. Someone taps **Create a room** ("1:1s with Priya", meeting "Priya").
-3. Teammates see it under **Rooms nearby**, tap in, and **Join the queue** with
-   an estimate (5–60 min presets or ±5 steps) and an optional topic.
-4. The front person taps **I'm in** → a live liquid timer starts for everyone.
-5. When done, they **press and hold** the finish button. The next person gets
-   a full-screen **"You're up!"** with haptics, and everyone gets a toast.
-6. ETAs update continuously; running over pushes everyone back. People can
-   add time, let the next person go first, or leave. The host can reorder,
-   start/end sessions, or remove people.
+1. The admin signs in and taps **Create a room** ("1:1s with Priya"), saying
+   when they're available for meetings (from now or a set time) and for how
+   long.
+2. Guests enter just their name, see the room under **Rooms nearby**, and
+   **Join the queue** with the time they need (5–60 min presets or ±5 steps)
+   and an optional topic. Only what still fits in the admin's available time
+   is offered; when it's full, the queue closes.
+3. Guests can trade places: tap someone in line → **Ask to swap slots**. The
+   other guest gets a card to accept or decline.
+4. The admin taps **Start meeting**. That guest gets a full-screen
+   **"You're up!"** with haptics. There's no meeting timer — just who's in.
+5. When it's done, the admin **swipes the guest's card right**. It flies into
+   **Completed** on every device, the next guest is told they're next, and the
+   admin is offered **Next meeting with …?** ("Tomorrow evening · Tue 1 Dec",
+   "Next week · w/c Mon 7 Dec", or anything typed). The guest sees it too.
+6. Anyone can open **Meeting history** (clock button) to see past meetings
+   listed against guest names, with the planned next meeting.
 
 ## Project layout
 
 ```
 lib/
-  core/          room_engine.dart (pure queue logic), format, ids
-  models/        Member, QueueEntry, RoomState, RoomEvent
+  core/          room_engine.dart (pure queue rules), meeting_log, admin_auth,
+                 format, ids
+  models/        Member, QueueEntry, SwapRequest, RoomState, RoomEvent,
+                 MeetingRecord
   net/           host_session, client_session, discovery, net_utils
-  app_controller.dart   profile, current session, turn detection
+  app_controller.dart   roles + admin login, meeting log, current session,
+                        turn detection
   theme/         palette (#051F20 → #DAF1DE) + type ramp
-  ui/widgets/    glass, liquid background, liquid orb, hold-to-confirm,
-                 island toasts, animated queue, ripples, transitions…
-  ui/screens/    onboarding, home (lobby), room, "you're up" overlay
-  ui/sheets/     create room, join queue, actions, invite, profile…
-test/            engine rules + a real host↔guest WebSocket round trip
-integration_test/ two-device tour (host on one device, guest on another)
+  ui/widgets/    glass, liquid background, liquid orb, swipe-to-complete,
+                 flight (card flying into "Completed"), island toasts,
+                 animated queue, ripples, transitions…
+  ui/screens/    welcome (guest / admin login), home (lobby), room,
+                 meeting history, "you're up" overlay
+  ui/sheets/     create room + availability, join queue, swaps, next meeting,
+                 invite, profile…
+test/            engine rules + real host↔guest WebSocket round trips
+integration_test/ admin and guest tours (one device each, bots for the rest)
 ```
 
 ## Running
@@ -70,23 +120,28 @@ flutter run                      # any iOS / Android device or simulator
 flutter test                     # unit + loopback networking tests
 ```
 
-Two-device end-to-end tour (e.g. an iPhone and an iPad simulator):
+End-to-end tours on a simulator. Each drives one role in the real app and
+plays everyone else with bots over real WebSockets; `CAPS_DIR` collects a PNG
+of each step (the app's own tmp folder is gone once `flutter test` exits):
 
 ```bash
-flutter test integration_test/guest_tour_test.dart -d <ipad-id> &
-flutter test integration_test/host_tour_test.dart  -d <iphone-id>
+flutter test integration_test/host_tour_test.dart  -d <device-id> --dart-define=CAPS_DIR=$PWD/caps
+flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=CAPS_DIR=$PWD/caps
 ```
 
 ## Things to know for office use
 
-- **Keep the host's app open.** iOS suspends background apps, so the room
-  pauses while the host app is in the background (guests see "reconnecting"
-  and recover automatically). The host's screen is kept awake while hosting.
-  An iPad on the manager's desk makes a great permanent host.
+- **Keep the admin's app open.** iOS suspends background apps, so the room
+  pauses while the admin's app is in the background (guests see
+  "reconnecting" and recover automatically). The screen is kept awake while
+  hosting. An iPad on the manager's desk makes a great permanent host.
 - **First launch on iOS asks for Local Network permission**; it must be allowed.
 - **Guest/isolated Wi-Fi** (client isolation) blocks device-to-device traffic
   entirely. Use the normal corporate network.
-- **Identity is per device** (a random ID + chosen name). It's built for a
-  trusted office, not for adversarial use.
+- **Guest identity is per device** (a random ID + chosen name), and history
+  is listed by the name guests give. Guests can't act as the admin, but the
+  app is built for a trusted office, not for adversarial use.
+- **All devices need this version.** The room protocol changed (v2); the
+  admin's device turns away older apps with an "Update Call Slot" message.
 - `wakelock_plus` is pinned to 1.5.x because 1.6+ requires a newer Flutter SDK
   than 3.38.

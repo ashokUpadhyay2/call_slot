@@ -15,12 +15,14 @@ class QueueEntry {
     this.status = EntryStatus.waiting,
     this.startedAt,
     this.endedAt,
+    this.next = '',
   });
 
   final String id;
   final Member member;
 
-  /// Estimated length of the conversation.
+  /// How long the guest asked for. Used for ETAs and to fit the queue into
+  /// the admin's available time; meetings themselves are not timed.
   final int minutes;
   final String note;
   final EntryStatus status;
@@ -28,8 +30,13 @@ class QueueEntry {
   final DateTime? startedAt;
   final DateTime? endedAt;
 
+  /// Tentative next meeting the admin noted after this one, e.g.
+  /// "Tomorrow evening · Tue 1 Dec". Empty when none.
+  final String next;
+
   bool get isActive => status == EntryStatus.active;
   bool get isWaiting => status == EntryStatus.waiting;
+  bool get isDone => status == EntryStatus.done;
   Duration get planned => Duration(minutes: minutes);
   DateTime? get plannedEnd => startedAt?.add(planned);
   Duration? get actual =>
@@ -42,6 +49,7 @@ class QueueEntry {
     EntryStatus? status,
     DateTime? startedAt,
     DateTime? endedAt,
+    String? next,
   }) =>
       QueueEntry(
         id: id,
@@ -52,6 +60,7 @@ class QueueEntry {
         createdAt: createdAt,
         startedAt: startedAt ?? this.startedAt,
         endedAt: endedAt ?? this.endedAt,
+        next: next ?? this.next,
       );
 
   Map<String, dynamic> toJson() => {
@@ -63,6 +72,7 @@ class QueueEntry {
         'c': createdAt.millisecondsSinceEpoch,
         if (startedAt != null) 'st': startedAt!.millisecondsSinceEpoch,
         if (endedAt != null) 'en': endedAt!.millisecondsSinceEpoch,
+        if (next.isNotEmpty) 'nx': next,
       };
 
   factory QueueEntry.fromJson(Map<String, dynamic> j) => QueueEntry(
@@ -74,11 +84,50 @@ class QueueEntry {
         createdAt: _dt(j['c'])!,
         startedAt: _dt(j['st']),
         endedAt: _dt(j['en']),
+        next: (j['nx'] as String?) ?? '',
       );
 }
 
-/// The full, authoritative state of a room. Owned by the host and mirrored
-/// to every connected device.
+/// A guest asking another guest to trade places in the queue. Takes effect
+/// only once the other guest accepts.
+class SwapRequest {
+  const SwapRequest({
+    required this.id,
+    required this.fromEntryId,
+    required this.toEntryId,
+    required this.fromMemberId,
+    required this.toMemberId,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String fromEntryId;
+  final String toEntryId;
+  final String fromMemberId;
+  final String toMemberId;
+  final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'fe': fromEntryId,
+        'te': toEntryId,
+        'fm': fromMemberId,
+        'tm': toMemberId,
+        'c': createdAt.millisecondsSinceEpoch,
+      };
+
+  factory SwapRequest.fromJson(Map<String, dynamic> j) => SwapRequest(
+        id: j['id'] as String,
+        fromEntryId: j['fe'] as String,
+        toEntryId: j['te'] as String,
+        fromMemberId: j['fm'] as String,
+        toMemberId: j['tm'] as String,
+        createdAt: _dt(j['c'])!,
+      );
+}
+
+/// The full, authoritative state of a room. Owned by the host (the admin)
+/// and mirrored to every connected device.
 class RoomState {
   const RoomState({
     required this.id,
@@ -87,9 +136,12 @@ class RoomState {
     required this.meetingWith,
     required this.host,
     required this.createdAt,
+    required this.availableFrom,
+    required this.availableMinutes,
     this.online = const [],
     this.queue = const [],
     this.history = const [],
+    this.swaps = const [],
     this.revision = 0,
   });
 
@@ -99,8 +151,15 @@ class RoomState {
 
   /// Who people are lining up to talk to (e.g. "Priya · Manager").
   final String meetingWith;
+
+  /// The admin running the room.
   final Member host;
   final DateTime createdAt;
+
+  /// When the admin is available for meetings, and for how long. The queue
+  /// can never run past the end of this window.
+  final DateTime availableFrom;
+  final int availableMinutes;
 
   /// Members currently connected (host first).
   final List<Member> online;
@@ -110,7 +169,12 @@ class RoomState {
 
   /// Finished / skipped entries, newest first.
   final List<QueueEntry> history;
+
+  /// Pending swap requests between guests.
+  final List<SwapRequest> swaps;
   final int revision;
+
+  DateTime get availableUntil => availableFrom.add(Duration(minutes: availableMinutes));
 
   QueueEntry? get active {
     for (final e in queue) {
@@ -121,9 +185,19 @@ class RoomState {
 
   List<QueueEntry> get waiting => [for (final e in queue) if (e.isWaiting) e];
 
+  /// Meetings that were completed (not people who left or were removed).
+  List<QueueEntry> get completed => [for (final e in history) if (e.isDone) e];
+
   QueueEntry? entryOf(String memberId) {
     for (final e in queue) {
       if (e.member.id == memberId) return e;
+    }
+    return null;
+  }
+
+  QueueEntry? entryById(String id) {
+    for (final e in queue) {
+      if (e.id == id) return e;
     }
     return null;
   }
@@ -137,17 +211,33 @@ class RoomState {
     return null;
   }
 
-  /// The first waiting person, when nobody is in session.
+  /// The first waiting person, when nobody is in a meeting.
   QueueEntry? get upNext => active == null && queue.isNotEmpty ? waiting.firstOrNull : null;
 
-  /// Estimated start time for each waiting entry, and when the room frees up.
-  /// Overtime pushes everyone back: an active session that ran past its
-  /// estimate is assumed to end "now".
+  /// Swap requests other guests have sent to [memberId].
+  List<SwapRequest> swapsTo(String memberId) => [for (final s in swaps) if (s.toMemberId == memberId) s];
+
+  /// The swap request [memberId] has sent, if any.
+  SwapRequest? swapFrom(String memberId) {
+    for (final s in swaps) {
+      if (s.fromMemberId == memberId) return s;
+    }
+    return null;
+  }
+
+  /// Estimated start time for each waiting entry, and when the queue clears.
+  ///
+  /// Nobody starts before the admin is available. A meeting in progress is
+  /// assumed to take what was asked for; one that ran past it is assumed to
+  /// end "now", pushing everyone behind it back.
   ({Map<String, DateTime> etas, DateTime freeAt}) schedule(DateTime now) {
     var cursor = now;
     final a = active;
-    if (a != null && a.plannedEnd != null && a.plannedEnd!.isAfter(now)) {
-      cursor = a.plannedEnd!;
+    if (a != null) {
+      final end = a.plannedEnd;
+      if (end != null && end.isAfter(cursor)) cursor = end;
+    } else if (availableFrom.isAfter(cursor)) {
+      cursor = availableFrom;
     }
     final etas = <String, DateTime>{};
     for (final e in waiting) {
@@ -157,14 +247,31 @@ class RoomState {
     return (etas: etas, freeAt: cursor);
   }
 
+  /// Minutes of the admin's available time that nobody has asked for yet.
+  /// Rounded, not truncated: seconds ticking by right after the room opens
+  /// shouldn't make a full "1 hour" unbookable.
+  int minutesLeft(DateTime now) {
+    final left = (availableUntil.difference(schedule(now).freeAt).inSeconds / 60).round();
+    return left < 0 ? 0 : left;
+  }
+
+  /// No one else can join: the queue already fills the available time.
+  bool isFull(DateTime now) => minutesLeft(now) < 1;
+
+  bool hasEnded(DateTime now) => !now.isBefore(availableUntil);
+  bool hasStarted(DateTime now) => !now.isBefore(availableFrom);
+
   RoomState copyWith({
     String? name,
     String? emoji,
     String? meetingWith,
     Member? host,
+    DateTime? availableFrom,
+    int? availableMinutes,
     List<Member>? online,
     List<QueueEntry>? queue,
     List<QueueEntry>? history,
+    List<SwapRequest>? swaps,
     int? revision,
   }) =>
       RoomState(
@@ -174,9 +281,12 @@ class RoomState {
         meetingWith: meetingWith ?? this.meetingWith,
         host: host ?? this.host,
         createdAt: createdAt,
+        availableFrom: availableFrom ?? this.availableFrom,
+        availableMinutes: availableMinutes ?? this.availableMinutes,
         online: online ?? this.online,
         queue: queue ?? this.queue,
         history: history ?? this.history,
+        swaps: swaps ?? this.swaps,
         revision: revision ?? this.revision,
       );
 
@@ -187,25 +297,34 @@ class RoomState {
         'with': meetingWith,
         'host': host.toJson(),
         'c': createdAt.millisecondsSinceEpoch,
+        'af': availableFrom.millisecondsSinceEpoch,
+        'am': availableMinutes,
         'online': [for (final m in online) m.toJson()],
         'queue': [for (final e in queue) e.toJson()],
         'history': [for (final e in history) e.toJson()],
+        'swaps': [for (final s in swaps) s.toJson()],
         'rev': revision,
       };
 
   factory RoomState.fromJson(Map<String, dynamic> j) {
     List<Map<String, dynamic>> list(String key) =>
         [for (final e in (j[key] as List? ?? const [])) Map<String, dynamic>.from(e as Map)];
+    final created = _dt(j['c']) ?? DateTime.now();
     return RoomState(
       id: j['id'] as String,
       name: j['name'] as String,
       emoji: (j['emoji'] as String?) ?? '💬',
       meetingWith: (j['with'] as String?) ?? '',
       host: Member.fromJson(Map<String, dynamic>.from(j['host'] as Map)),
-      createdAt: _dt(j['c']) ?? DateTime.now(),
+      createdAt: created,
+      // Rooms saved by older versions had no window: treat them as open for
+      // a few hours from when they were created.
+      availableFrom: _dt(j['af']) ?? created,
+      availableMinutes: (j['am'] as num?)?.toInt() ?? 240,
       online: [for (final m in list('online')) Member.fromJson(m)],
       queue: [for (final e in list('queue')) QueueEntry.fromJson(e)],
       history: [for (final e in list('history')) QueueEntry.fromJson(e)],
+      swaps: [for (final s in list('swaps')) SwapRequest.fromJson(s)],
       revision: (j['rev'] as num?)?.toInt() ?? 0,
     );
   }

@@ -25,6 +25,8 @@ import '../widgets/island.dart';
 import '../widgets/pressable.dart';
 import '../widgets/ripples.dart';
 import '../widgets/transitions.dart';
+import 'history_screen.dart';
+import 'onboarding_screen.dart';
 import 'room_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -114,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _create() async {
     final app = AppScope.read(context);
+    if (!app.isAdmin) return;
     final current = app.session;
     if (current is HostSession) {
       _pushRoom(current, _dockOrigin);
@@ -130,6 +133,8 @@ class _HomeScreenState extends State<HomeScreen> {
         name: r.name,
         emoji: r.emoji,
         meetingWith: r.meetingWith,
+        availableFrom: r.availableFrom,
+        availableMinutes: r.availableMinutes,
       );
       if (mounted) _pushRoom(s, _dockOrigin);
     } catch (e) {
@@ -156,6 +161,37 @@ class _HomeScreenState extends State<HomeScreen> {
         subtitle: '$e',
         icon: CupertinoIcons.exclamationmark_circle_fill,
       );
+    }
+  }
+
+  void _history() => Navigator.of(context).push(LiquidPageRoute(builder: (_) => const HistoryScreen()));
+
+  Future<void> _profile() async {
+    final app = AppScope.read(context);
+    final action = await showGlassSheet<String>(context, builder: (_) => const ProfileSheet());
+    if (!mounted) return;
+    switch (action) {
+      case 'admin':
+        await Navigator.of(context).push(
+          LiquidPageRoute(builder: (_) => const OnboardingScreen(startAsAdmin: true, canGoBack: true)),
+        );
+      case 'logout':
+        if (app.session is HostSession) {
+          final ok = await confirmGlass(
+            context,
+            title: 'Log out and end your room?',
+            message: 'Everyone in it will be disconnected. Your meeting history stays on this device.',
+            confirmLabel: 'Log out',
+            icon: CupertinoIcons.square_arrow_left,
+          );
+          if (!ok || !mounted) return;
+        }
+        await app.logout();
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          LiquidPageRoute(builder: (_) => const OnboardingScreen()),
+          (_) => false,
+        );
     }
   }
 
@@ -213,7 +249,7 @@ class _HomeScreenState extends State<HomeScreen> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
                 sliver: SliverToBoxAdapter(
-                  child: _Header(ips: _ips, wide: wide),
+                  child: _Header(ips: _ips, wide: wide, onProfile: _profile),
                 ),
               ),
               if (app.session != null)
@@ -314,28 +350,58 @@ class _HomeScreenState extends State<HomeScreen> {
                             blur: 30,
                             floating: true, // rooms scroll underneath
                             padding: const EdgeInsets.all(8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: PrimaryButton(
-                                    label: app.session is HostSession
-                                        ? 'Open my room'
-                                        : 'Create a room',
-                                    icon: app.session is HostSession
-                                        ? CupertinoIcons.arrow_up_right
-                                        : CupertinoIcons.add,
-                                    busy: _creating,
-                                    onTap: _create,
+                            child: app.isAdmin
+                                ? Row(
+                                    children: [
+                                      Expanded(
+                                        child: PrimaryButton(
+                                          label: app.session is HostSession
+                                              ? 'Open my room'
+                                              : 'Create a room',
+                                          icon: app.session is HostSession
+                                              ? CupertinoIcons.arrow_up_right
+                                              : CupertinoIcons.add,
+                                          busy: _creating,
+                                          onTap: _create,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      GlassIconButton(
+                                        icon: CupertinoIcons.clock,
+                                        size: 58,
+                                        onTap: _history,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      GlassIconButton(
+                                        icon: CupertinoIcons.link,
+                                        size: 58,
+                                        onTap: _joinByAddress,
+                                      ),
+                                    ],
+                                  )
+                                : Row(
+                                    children: [
+                                      const SizedBox(width: 14),
+                                      const Icon(
+                                        CupertinoIcons.hand_point_right_fill,
+                                        size: 20,
+                                        color: Palette.sage,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          'Tap a room to join its queue',
+                                          style: T.callout,
+                                        ),
+                                      ),
+                                      GlassButton(
+                                        label: 'By address',
+                                        icon: CupertinoIcons.link,
+                                        height: 58,
+                                        onTap: _joinByAddress,
+                                      ),
+                                    ],
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                GlassIconButton(
-                                  icon: CupertinoIcons.link,
-                                  size: 58,
-                                  onTap: _joinByAddress,
-                                ),
-                              ],
-                            ),
                           ),
                         ),
                       )
@@ -358,9 +424,10 @@ class _HomeScreenState extends State<HomeScreen> {
 // -----------------------------------------------------------------------------
 
 class _Header extends StatelessWidget {
-  const _Header({required this.ips, required this.wide});
+  const _Header({required this.ips, required this.wide, required this.onProfile});
   final List<String> ips;
   final bool wide;
+  final VoidCallback onProfile;
 
   @override
   Widget build(BuildContext context) {
@@ -379,11 +446,23 @@ class _Header extends StatelessWidget {
                         style: T.overline,
                       ),
                       const SizedBox(height: 4),
-                      Text(
-                        profile.firstName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: T.largeTitle.copyWith(fontSize: wide ? 44 : 36),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              profile.firstName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: T.largeTitle.copyWith(fontSize: wide ? 44 : 36),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Tag(
+                            app.isAdmin ? 'ADMIN' : 'GUEST',
+                            filled: app.isAdmin,
+                            icon: app.isAdmin ? CupertinoIcons.star_fill : CupertinoIcons.person_fill,
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -412,8 +491,7 @@ class _Header extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         Pressable(
-          onTap: () =>
-              showGlassSheet(context, builder: (_) => const ProfileSheet()),
+          onTap: onProfile,
           pressedScale: 0.88,
           child: Avatar(member: profile, size: 52, ring: true),
         ).animate().scaleXY(
@@ -477,7 +555,7 @@ class _EmptyNearby extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   error ??
-                      'Rooms that teammates create on this Wi-Fi\nshow up here automatically.',
+                      'Rooms that admins create on this Wi-Fi\nshow up here automatically.',
                   textAlign: TextAlign.center,
                   style: T.body.copyWith(
                     color: Palette.mint.withValues(alpha: 0.6),
@@ -571,7 +649,7 @@ class _RoomCard extends StatelessWidget {
                               const SizedBox(height: 2),
                               Text(
                                 room.meetingWith.isEmpty
-                                    ? 'Hosted by ${room.hostName}'
+                                    ? 'with ${room.hostName}'
                                     : 'with ${room.meetingWith}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -604,9 +682,15 @@ class _RoomCard extends StatelessWidget {
                         const Spacer(),
                         if (info != null)
                           Text(
-                            info.waiting == 0
-                                ? 'No one waiting'
-                                : '${info.waiting} waiting',
+                            [
+                              info.waiting == 0
+                                  ? 'No one waiting'
+                                  : '${info.waiting} waiting',
+                              if (info.minutesLeft != null)
+                                info.full
+                                    ? 'queue full'
+                                    : '${fmtMinutes(info.minutesLeft!)} open',
+                            ].join(' · '),
                             style: T.caption,
                           ),
                       ],
@@ -649,16 +733,20 @@ class _LiveStatus extends StatelessWidget {
         ],
       );
     }
-    if (!info.busy) {
+    final hostNow = DateTime.now().add(info.offset);
+    final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+    String local(DateTime hostTime) => fmtTime(hostTime.subtract(info.offset), use24h: use24h);
+    if (info.busy) {
       return Row(
         children: [
-          const LiveDot(size: 8),
+          Avatar(
+            member: Member(id: info.activeId ?? info.activeName!, name: info.activeName!),
+            size: 22,
+          ),
           const SizedBox(width: 8),
-          Flexible(
+          Expanded(
             child: Text(
-              info.nextName != null
-                  ? 'Free now · ${info.nextName!.split(' ').first} is up'
-                  : 'Free now',
+              '${info.activeName!.split(' ').first} is in a meeting',
               overflow: TextOverflow.ellipsis,
               style: T.callout.copyWith(fontWeight: FontWeight.w600),
             ),
@@ -666,90 +754,36 @@ class _LiveStatus extends StatelessWidget {
         ],
       );
     }
-    return TickBuilder(
-      builder: (context) {
-        final hostNow = DateTime.now().add(info.offset);
-        final planned = Duration(minutes: info.activeMinutes ?? 0);
-        final elapsed = hostNow.difference(info.activeStartedAt!);
-        final remaining = planned - elapsed;
-        final progress = planned.inSeconds == 0
-            ? 1.0
-            : (elapsed.inSeconds / planned.inSeconds).clamp(0.0, 1.0);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Avatar(
-                  member: Member(
-                    id: info.activeId ?? info.activeName!,
-                    name: info.activeName!,
-                  ),
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${info.activeName!.split(' ').first} is in',
-                    overflow: TextOverflow.ellipsis,
-                    style: T.callout.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
-                Text(
-                  remaining.isNegative
-                      ? '+${fmtCountdown(remaining)} over'
-                      : '${fmtCountdown(remaining)} left',
-                  style: T.caption.copyWith(
-                    fontFeatures: T.tabular,
-                    color: Palette.mint,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _ThinProgress(progress: progress),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _ThinProgress extends StatelessWidget {
-  const _ThinProgress({required this.progress});
-  final double progress;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    height: 6,
-    decoration: BoxDecoration(
-      color: Palette.mint.withValues(alpha: 0.08),
-      borderRadius: BorderRadius.circular(3),
-    ),
-    alignment: Alignment.centerLeft,
-    child: TweenAnimationBuilder<double>(
-      tween: Tween(end: progress),
-      duration: const Duration(milliseconds: 900),
-      curve: Curves.easeOutCubic,
-      builder: (context, v, _) => FractionallySizedBox(
-        widthFactor: v,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(3),
-            gradient: const LinearGradient(
-              colors: [Palette.pine, Palette.sage, Palette.mint],
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Palette.sage.withValues(alpha: 0.6),
-                blurRadius: 8,
-              ),
-            ],
+    final from = info.availableFrom;
+    final until = info.availableUntil;
+    final String text;
+    var available = true;
+    if (until != null && !hostNow.isBefore(until)) {
+      text = 'Availability has ended';
+      available = false;
+    } else if (from != null && hostNow.isBefore(from)) {
+      text = 'Available from ${local(from)}';
+      available = false;
+    } else {
+      text = [
+        until == null ? 'Available now' : 'Available until ${local(until)}',
+        if (info.nextName != null) '${info.nextName!.split(' ').first} is next',
+      ].join(' · ');
+    }
+    return Row(
+      children: [
+        LiveDot(size: 8, color: available ? Palette.mint : Palette.sage, animate: available),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            text,
+            overflow: TextOverflow.ellipsis,
+            style: T.callout.copyWith(fontWeight: FontWeight.w600),
           ),
         ),
-      ),
-    ),
-  );
+      ],
+    );
+  }
 }
 
 class _CurrentRoomCard extends StatelessWidget {
@@ -775,11 +809,14 @@ class _CurrentRoomCard extends StatelessWidget {
                     ? 'Couldn’t connect — tap to retry'
                     : 'Connecting…';
               } else if (mine?.isActive == true) {
-                subtitle = 'You’re in session now';
+                subtitle = 'You’re in your meeting now';
               } else if (pos != null) {
                 subtitle = pos == 1 && st.active == null
-                    ? 'It’s your turn!'
+                    ? 'You’re next!'
                     : 'You’re #$pos in line';
+              } else if (session.isHost && st.active != null) {
+                subtitle =
+                    'Meeting with ${st.active!.member.firstName} · ${st.waiting.length} waiting';
               } else {
                 subtitle =
                     '${st.online.length} here · ${st.waiting.length} waiting';
@@ -807,7 +844,7 @@ class _CurrentRoomCard extends StatelessWidget {
                               Row(
                                 children: [
                                   Tag(
-                                    session.isHost ? 'HOSTING' : 'YOU’RE IN',
+                                    session.isHost ? 'YOUR ROOM' : 'YOU’RE IN',
                                     filled: true,
                                   ),
                                   if (session.status ==

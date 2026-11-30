@@ -17,9 +17,11 @@ import '../widgets/animated_queue.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
 import '../widgets/droplets.dart';
+import '../widgets/flight.dart';
 import '../widgets/glass.dart';
 import '../widgets/ripples.dart';
 import '../widgets/transitions.dart';
+import 'history_screen.dart';
 import 'room_widgets.dart';
 
 class RoomScreen extends StatefulWidget {
@@ -34,11 +36,95 @@ class _RoomScreenState extends State<RoomScreen> {
   RoomSession get s => widget.session;
   int _celebrate = 0;
 
+  /// Where the person in the meeting is drawn (flight source).
+  final GlobalKey _activeKey = GlobalKey();
+
+  /// Where the newest completed row goes (flight target).
+  final GlobalKey _completedAnchor = GlobalKey();
+
+  /// The meeting in progress as of the last update, to notice it completing.
+  QueueEntry? _lastActive;
+
+  /// Set by the swipe: exactly where the card was let go.
+  Rect? _swipedFrom;
+
+  /// A completed meeting whose row is waiting for its card to land.
+  String? _landingId;
+
+  static const _flightDuration = Duration(milliseconds: 900);
+
+  @override
+  void initState() {
+    super.initState();
+    _lastActive = s.state?.active;
+    s.addListener(_watchCompletion);
+  }
+
+  @override
+  void dispose() {
+    s.removeListener(_watchCompletion);
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // "Move to completed" animation, on every device in the room.
+
+  Rect? _rectOf(GlobalKey key) {
+    final box = key.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  /// Runs before the screen rebuilds for the new state, so the old meeting
+  /// card is still on screen to fly from.
+  void _watchCompletion() {
+    final st = s.state;
+    if (st == null) return;
+    final prev = _lastActive;
+    _lastActive = st.active;
+    if (prev == null || st.active?.id == prev.id) return;
+    final done = st.completed.where((e) => e.id == prev.id).firstOrNull;
+    final from = _swipedFrom ?? _rectOf(_activeKey);
+    _swipedFrom = null;
+    if (done == null || from == null || !mounted) return;
+    setState(() => _landingId = done.id);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fly(done, from));
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted && _landingId == done.id) setState(() => _landingId = null);
+    });
+  }
+
+  void _fly(QueueEntry done, Rect from) {
+    final overlay = Overlay.maybeOf(context);
+    final anchor = _rectOf(_completedAnchor);
+    if (!mounted || overlay == null || anchor == null) return;
+    final screen = MediaQuery.sizeOf(context);
+    var to = Rect.fromLTWH(anchor.left, anchor.top, anchor.width, CompletedCard.rowHeight);
+    // Below the fold: sail off the bottom edge toward it.
+    if (to.top > screen.height - 40) {
+      to = Rect.fromCenter(center: Offset(to.center.dx, screen.height + 60), width: to.width, height: to.height);
+    } else if (to.bottom < 0) {
+      to = Rect.fromCenter(center: Offset(to.center.dx, -60), width: to.width, height: to.height);
+    }
+    // Keep the card's proportions while it flies.
+    final start = Rect.fromCenter(center: from.center, width: min(from.width, to.width + 40), height: 92);
+    flyBetween(
+      overlay,
+      from: start,
+      to: to,
+      duration: _flightDuration,
+      child: CompletedGhost(entry: done),
+      onArrive: () {
+        if (mounted) HapticFeedback.lightImpact();
+      },
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Actions
 
   Future<void> _join() async {
-    if (s.state == null) return;
+    if (s.state == null || s.isHost) return;
     final r = await showGlassSheet<JoinResult>(context, builder: (_) => JoinQueueSheet(session: s));
     if (r == null) return;
     HapticFeedback.mediumImpact();
@@ -64,6 +150,7 @@ class _RoomScreenState extends State<RoomScreen> {
   Future<void> _entryActions(QueueEntry e) async {
     final action = await showGlassSheet<String>(context, builder: (_) => EntryActionsSheet(entry: e, session: s));
     if (!mounted || action == null) return;
+    final st = s.state;
     switch (action) {
       case 'edit':
         await _edit(e);
@@ -73,6 +160,15 @@ class _RoomScreenState extends State<RoomScreen> {
         s.send('move', {'id': e.id, 'delta': -1});
       case 'start':
         s.send('start', {'id': e.id});
+      case 'swap':
+        HapticFeedback.mediumImpact();
+        s.send('swap_request', {'id': e.id});
+      case 'cancel_swap':
+        final req = st?.swapFrom(s.selfId);
+        if (req != null) s.send('swap_cancel', {'id': req.id});
+      case 'accept_swap' || 'decline_swap':
+        final req = st?.swapsTo(s.selfId).where((r) => r.fromEntryId == e.id).firstOrNull;
+        if (req != null) s.send('swap_respond', {'id': req.id, 'accept': action == 'accept_swap'});
       case 'leave':
         final ok = await confirmGlass(
           context,
@@ -92,22 +188,38 @@ class _RoomScreenState extends State<RoomScreen> {
     }
   }
 
-  Future<void> _finish(QueueEntry e) async {
-    if (e.member.id != s.selfId) {
-      final ok = await confirmGlass(
-        context,
-        title: 'End ${e.member.firstName}’s session?',
-        message: 'The next person in line will be called in.',
-        confirmLabel: 'End session',
-        icon: CupertinoIcons.stop_circle,
-      );
-      if (!ok) return;
-    }
+  /// The admin swiped the meeting card away.
+  void _complete(QueueEntry e, Rect rect) {
+    _swipedFrom = rect;
     s.send('finish', {'id': e.id});
-    if (mounted) setState(() => _celebrate++);
+    setState(() => _celebrate++);
+    // Once it has landed in "Completed", offer to pencil in the next one.
+    Future.delayed(_flightDuration + const Duration(milliseconds: 350), () => _planNext(e.id, prompt: true));
+  }
+
+  Future<void> _planNext(String entryId, {bool prompt = false}) async {
+    if (!mounted || !s.isHost) return;
+    final e = s.state?.completed.where((x) => x.id == entryId).firstOrNull;
+    if (e == null || (prompt && e.next.isNotEmpty)) return;
+    final text = await showGlassSheet<String>(
+      context,
+      builder: (_) => NextMeetingSheet(name: e.member.firstName, initial: e.next),
+    );
+    if (text == null || !mounted) return;
+    s.send('set_next', {'id': e.id, 'text': text});
   }
 
   void _people() => showGlassSheet(context, builder: (_) => PeopleSheet(session: s));
+
+  void _history() => Navigator.of(context).push(LiquidPageRoute(builder: (_) => HistoryScreen(session: s)));
+
+  void _invite() {
+    if (s case final HostSession host) showGlassSheet(context, builder: (_) => InviteSheet(session: host));
+  }
+
+  void _availability() {
+    if (s.isHost) showGlassSheet(context, builder: (_) => AvailabilitySheet(session: s));
+  }
 
   Future<void> _menu() async {
     final action = await showGlassSheet<String>(context, builder: (_) => RoomMenuSheet(session: s));
@@ -115,7 +227,11 @@ class _RoomScreenState extends State<RoomScreen> {
     final app = AppScope.read(context);
     switch (action) {
       case 'invite':
-        if (s case final HostSession host) showGlassSheet(context, builder: (_) => InviteSheet(session: host));
+        _invite();
+      case 'availability':
+        _availability();
+      case 'history':
+        _history();
       case 'people':
         _people();
       case 'clear':
@@ -124,7 +240,7 @@ class _RoomScreenState extends State<RoomScreen> {
         final ok = await confirmGlass(
           context,
           title: 'End this room?',
-          message: 'Everyone will be disconnected and the queue will be cleared.',
+          message: 'Everyone will be disconnected and the queue will be cleared. Completed meetings stay in your history.',
           confirmLabel: 'End room',
           icon: CupertinoIcons.power,
         );
@@ -138,11 +254,13 @@ class _RoomScreenState extends State<RoomScreen> {
           title: 'Leave this room?',
           message: mine == null
               ? 'You can rejoin any time from the lobby.'
-              : 'You’ll also give up your spot in line.',
+              : mine.isActive
+                  ? 'Your meeting stays open until ${meetingLabel(s.state!)} marks it complete.'
+                  : 'You’ll also give up your spot in line.',
           confirmLabel: 'Leave',
         );
         if (!ok || !mounted) return;
-        if (mine != null) s.send('leave', {'id': mine.id});
+        if (mine != null && mine.isWaiting) s.send('leave', {'id': mine.id});
         await Future<void>.delayed(const Duration(milliseconds: 150));
         await app.leaveSession();
         if (mounted) Navigator.of(context).pop();
@@ -191,12 +309,57 @@ class _RoomScreenState extends State<RoomScreen> {
         onBack: () => Navigator.of(context).pop(),
         onMenu: _menu,
         onPeople: _people,
+        onHistory: _history,
       );
+
+  Widget _nowCard(RoomState st, double orbSize) => NowCard(
+        st: st,
+        session: s,
+        orbSize: orbSize,
+        activeKey: _activeKey,
+        onComplete: _complete,
+      );
+
+  Widget _availabilityCard(RoomState st) =>
+      AvailabilityCard(st: st, session: s, onEdit: s.isHost ? _availability : null);
+
+  Widget _completed(RoomState st) => CompletedCard(
+        st: st,
+        session: s,
+        anchorKey: _completedAnchor,
+        landingId: _landingId,
+        onTapEntry: s.isHost ? (e) => _planNext(e.id) : null,
+      );
+
+  /// Swap requests waiting on my answer. On phones they sit right under the
+  /// header ([leading]) so they're seen without scrolling past the dock.
+  Widget _swapRequests(RoomState st, {bool leading = false}) {
+    final incoming = s.isHost ? const <SwapRequest>[] : st.swapsTo(s.selfId);
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: Column(
+        children: [
+          for (final r in incoming)
+            Padding(
+              key: ValueKey(r.id),
+              padding: leading ? const EdgeInsets.only(top: 14) : const EdgeInsets.only(bottom: 12),
+              child: SwapRequestCard(st: st, session: s, request: r),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _queue(RoomState st) {
     final online = {for (final m in st.online) m.id};
+    final mine = st.entryOf(s.selfId);
+    final iCanSwap = !s.isHost && mine != null && mine.isWaiting;
+    final outgoing = st.swapFrom(s.selfId);
+    final incomingFrom = {for (final r in st.swapsTo(s.selfId)) r.fromEntryId};
     return TickBuilder(
-      interval: const Duration(seconds: 10),
+      interval: const Duration(seconds: 15),
       builder: (context) {
         final sched = st.schedule(s.now());
         final waiting = st.waiting;
@@ -213,13 +376,31 @@ class _RoomScreenState extends State<RoomScreen> {
                 session: s,
                 roomBusy: st.active != null,
                 online: online.contains(e.member.id),
+                canSwap: iCanSwap && e.id != mine.id,
+                swap: outgoing?.toEntryId == e.id
+                    ? SwapMark.iAsked
+                    : incomingFrom.contains(e.id)
+                        ? SwapMark.theyAsked
+                        : SwapMark.none,
                 onTap: () => _entryActions(e),
               ),
             ),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 450),
-              child: waiting.isEmpty ? const EmptyQueueHint() : const SizedBox(width: double.infinity),
+              child: waiting.isEmpty ? EmptyQueueHint(isHost: s.isHost) : const SizedBox(width: double.infinity),
             ),
+            if (iCanSwap && waiting.length > 1 && outgoing == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(CupertinoIcons.arrow_2_squarepath, size: 13, color: Palette.sage),
+                    const SizedBox(width: 6),
+                    Text('Tap someone to ask them to swap slots', style: T.caption.copyWith(fontSize: 12)),
+                  ],
+                ),
+              ),
           ],
         );
       },
@@ -240,13 +421,15 @@ class _RoomScreenState extends State<RoomScreen> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(16, mq.padding.top + 8, 16, 0),
                 sliver: SliverToBoxAdapter(
-                  child: Column(children: [_header(st), ReconnectBanner(status: s.status)]),
+                  child: Column(
+                    children: [_header(st), ReconnectBanner(status: s.status), _swapRequests(st, leading: true)],
+                  ),
                 ),
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                 sliver: SliverToBoxAdapter(
-                  child: NowCard(st: st, session: s, orbSize: orbSize, onFinish: _finish)
+                  child: _nowCard(st, orbSize)
                       .animate()
                       .fadeIn(duration: 500.ms, delay: 100.ms)
                       .moveY(begin: 24, end: 0, curve: Curves.easeOutCubic),
@@ -255,7 +438,7 @@ class _RoomScreenState extends State<RoomScreen> {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 sliver: SliverToBoxAdapter(
-                  child: StatsRow(st: st, session: s)
+                  child: _availabilityCard(st)
                       .animate()
                       .fadeIn(duration: 500.ms, delay: 200.ms)
                       .moveY(begin: 20, end: 0, curve: Curves.easeOutCubic),
@@ -271,7 +454,7 @@ class _RoomScreenState extends State<RoomScreen> {
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-                sliver: SliverToBoxAdapter(child: HistoryCard(st: st, session: s)),
+                sliver: SliverToBoxAdapter(child: _completed(st)),
               ),
               SliverToBoxAdapter(child: SizedBox(height: 120 + mq.padding.bottom)),
             ],
@@ -281,7 +464,7 @@ class _RoomScreenState extends State<RoomScreen> {
           left: 0,
           right: 0,
           bottom: 0,
-          child: RoomDock(st: st, session: s, onJoin: _join, onEditMine: _edit),
+          child: RoomDock(st: st, session: s, onJoin: _join, onEditMine: _edit, onInvite: _invite),
         ),
       ],
     );
@@ -312,11 +495,11 @@ class _RoomScreenState extends State<RoomScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          NowCard(st: st, session: s, orbSize: orbSize, onFinish: _finish),
+                          _nowCard(st, orbSize),
                           const SizedBox(height: 14),
-                          StatsRow(st: st, session: s),
+                          _availabilityCard(st),
                           const SizedBox(height: 14),
-                          HistoryCard(st: st, session: s),
+                          _completed(st),
                         ],
                       ),
                     ).animate().fadeIn(duration: 500.ms).moveX(begin: -24, end: 0, curve: Curves.easeOutCubic),
@@ -338,11 +521,18 @@ class _RoomScreenState extends State<RoomScreen> {
                             child: SingleChildScrollView(
                               physics: const BouncingScrollPhysics(),
                               clipBehavior: Clip.none,
-                              child: _queue(st),
+                              child: Column(children: [_swapRequests(st), _queue(st)]),
                             ),
                           ),
                           const SizedBox(height: 12),
-                          RoomDock(st: st, session: s, onJoin: _join, onEditMine: _edit, inline: true),
+                          RoomDock(
+                            st: st,
+                            session: s,
+                            onJoin: _join,
+                            onEditMine: _edit,
+                            onInvite: _invite,
+                            inline: true,
+                          ),
                         ],
                       ),
                     ).animate().fadeIn(duration: 500.ms, delay: 120.ms).moveX(begin: 24, end: 0, curve: Curves.easeOutCubic),
@@ -395,7 +585,7 @@ class _ConnectingView extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 failed
-                    ? 'Make sure you’re on the same Wi-Fi as the host and their app is open.'
+                    ? 'Make sure you’re on the same Wi-Fi as the admin and their app is open.'
                     : 'Connecting over your local network',
                 textAlign: TextAlign.center,
                 style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.65)),
@@ -452,7 +642,7 @@ class _EndedOverlay extends StatelessWidget {
                           const SizedBox(height: 10),
                           Text('This room has ended', style: T.title, textAlign: TextAlign.center),
                           const SizedBox(height: 6),
-                          Text('The host closed the room.',
+                          Text('The admin closed the room.',
                               style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7))),
                           const SizedBox(height: 22),
                           PrimaryButton(label: 'Back to lobby', icon: CupertinoIcons.house_fill, onTap: onBack),

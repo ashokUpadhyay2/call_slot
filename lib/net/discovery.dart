@@ -18,28 +18,40 @@ class RoomInfo {
     required this.receivedAt,
     this.activeName,
     this.activeId,
-    this.activeStartedAt,
-    this.activeMinutes,
     this.nextName,
+    this.availableFrom,
+    this.availableUntil,
+    this.minutesLeft,
   });
 
   final List<Member> online;
   final int waiting;
   final String? activeName;
   final String? activeId;
-  final DateTime? activeStartedAt;
-  final int? activeMinutes;
   final String? nextName;
+
+  /// The admin's available time (host clock), when the host reports it.
+  final DateTime? availableFrom;
+  final DateTime? availableUntil;
+
+  /// Unbooked minutes in that window.
+  final int? minutesLeft;
   final DateTime hostNow;
   final DateTime receivedAt;
 
   bool get busy => activeName != null;
+  bool get full => minutesLeft != null && minutesLeft! < 1;
 
   /// Host clock minus local clock.
   Duration get offset => hostNow.difference(receivedAt);
 
   factory RoomInfo.fromJson(Map<String, dynamic> j) {
     final a = j['active'] as Map?;
+    DateTime? at(String key) {
+      final v = j[key];
+      return v is num ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
+    }
+
     return RoomInfo(
       online: [
         for (final m in (j['online'] as List? ?? const []))
@@ -48,9 +60,10 @@ class RoomInfo {
       waiting: (j['waiting'] as num?)?.toInt() ?? 0,
       activeName: a?['name'] as String?,
       activeId: a?['id'] as String?,
-      activeStartedAt: a == null ? null : DateTime.fromMillisecondsSinceEpoch((a['startedAt'] as num).toInt()),
-      activeMinutes: (a?['minutes'] as num?)?.toInt(),
       nextName: j['next'] as String?,
+      availableFrom: at('from'),
+      availableUntil: at('until'),
+      minutesLeft: (j['left'] as num?)?.toInt(),
       hostNow: DateTime.fromMillisecondsSinceEpoch((j['now'] as num).toInt()),
       receivedAt: DateTime.now(),
     );

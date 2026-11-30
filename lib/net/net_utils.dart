@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 const String kServiceType = '_callslot._tcp';
 const int kPreferredPort = 47820;
-const int kProtocolVersion = 1;
+/// Bumped when the room state or messages change shape. Hosts turn away
+/// guests on an older version.
+const int kProtocolVersion = 2;
 
 /// True for addresses that can only come from the local network:
 /// loopback, link-local, RFC 1918 private ranges and IPv6 unique-local.

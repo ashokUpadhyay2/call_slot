@@ -1,7 +1,19 @@
-// Drives the GUEST side: discovers the host's room over Bonjour, joins the
-// queue, gets called, runs a session and finishes it with hold-to-confirm.
+// Drives the GUEST side on one device/simulator. The admin is a bot hosting
+// a real room in the same process (with two more bot guests); the app finds
+// it on the network, joins the queue, accepts a swap, gets called in, sees
+// the meeting completed and checks the history — all without signing in.
+//
+//   flutter test integration_test/guest_tour_test.dart -d <device-id>
+//
+// Frames are captured to tmp/caps/ in the app container (see capture()).
+import 'package:call_slot/core/meeting_log.dart';
 import 'package:call_slot/main.dart' as app;
-import 'package:flutter/widgets.dart';
+import 'package:call_slot/models/member.dart';
+import 'package:call_slot/net/client_session.dart';
+import 'package:call_slot/net/host_session.dart';
+import 'package:call_slot/net/net_utils.dart';
+import 'package:call_slot/net/room_session.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,64 +30,127 @@ void main() {
     app.main();
     await pumpFor(t, const Duration(seconds: 3));
 
+    // Guests only give a name.
     await t.enterText(find.byType(EditableText), 'Ashok');
-    await t.tap(find.text('🐨'));
     FocusManager.instance.primaryFocus?.unfocus();
-    await pumpFor(t, const Duration(milliseconds: 900));
-    await t.tap(find.text('Get started'));
-    await pumpFor(t, const Duration(milliseconds: 3000));
-    await snap(t, 'guest_01_home_scanning');
-
-    // Real mDNS discovery of the room hosted on the other device.
-    await pumpUntilFound(t, find.text('1:1s with Priya'), timeout: const Duration(minutes: 5));
-    await pumpFor(t, const Duration(seconds: 3));
-    await snap(t, 'guest_02_home_found');
-
-    await t.tap(find.text('1:1s with Priya'));
+    await pumpFor(t, const Duration(milliseconds: 700));
+    await capture(t, 'guest_01_welcome');
+    await t.tap(find.text('Continue as guest'));
     await pumpFor(t, const Duration(milliseconds: 2500));
-    await pumpUntilFound(t, find.text('Ben Okafor'), timeout: const Duration(minutes: 3));
-    await pumpFor(t, const Duration(milliseconds: 1500));
-    await snap(t, 'guest_03_room');
+    expect(controllerOf(t).isAdmin, isFalse);
+    expect(find.text('Create a room'), findsNothing);
 
-    await t.tap(find.text('Join the queue'));
+    // The admin's room, hosted by a bot in this process.
+    final admin = await HostSession.create(
+      self: const Member(id: 'bot-priya', name: 'Priya Sharma'),
+      name: '1:1s with Priya',
+      emoji: '🎯',
+      meetingWith: 'Priya',
+      availableMinutes: 60,
+      log: MeetingLog(),
+      advertise: false,
+    );
+    final bots = [
+      for (final m in const [Member(id: 'bot-ana', name: 'Ana Lopez'), Member(id: 'bot-ben', name: 'Ben Okafor')])
+        ClientSession(self: m, candidates: [wsUri('127.0.0.1', admin.port)], displayName: '', displayEmoji: ''),
+    ];
+    for (final b in bots) {
+      b.connect();
+    }
+    await pumpUntil(t, () => bots.every((b) => b.status == LinkStatus.live), what: 'bots connected');
+    bots[0].send('join', {'minutes': 20, 'note': 'Q4 roadmap'});
+    bots[1].send('join', {'minutes': 15});
+    await pumpUntil(t, () => admin.state.waiting.length == 2, what: 'bots queued');
+
+    // Found by the subnet sweep, or joined by address if the network hides it.
+    var found = true;
+    try {
+      await pumpUntilFound(t, find.text('1:1s with Priya'), timeout: const Duration(seconds: 40));
+    } on TestFailure {
+      found = false;
+    }
+    if (found) {
+      await pumpFor(t, const Duration(seconds: 2));
+      await capture(t, 'guest_02_home');
+      await t.tap(find.text('1:1s with Priya'));
+    } else {
+      await t.tap(find.text('By address'));
+      await pumpFor(t, const Duration(milliseconds: 900));
+      await t.enterText(find.byType(EditableText).first, '127.0.0.1:${admin.port}');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await pumpFor(t, const Duration(milliseconds: 500));
+      await t.tap(find.text('Connect'));
+    }
+    await pumpUntilFound(t, find.text('Ben Okafor'), timeout: const Duration(seconds: 30));
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    await capture(t, 'guest_03_room');
+
+    // 25 minutes are left in Priya's hour: the sheet only offers what fits.
+    await t.tap(find.textContaining('Join the queue'));
     await pumpFor(t, const Duration(milliseconds: 1200));
-    await t.tap(find.text('30'));
-    await pumpFor(t, const Duration(milliseconds: 500));
-    await t.tap(find.text('15'));
-    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(find.text('30'), findsNothing);
+    await t.tap(find.text('20'));
     await t.enterText(find.byType(EditableText).last, 'Promo discussion');
     FocusManager.instance.primaryFocus?.unfocus();
-    await pumpFor(t, const Duration(milliseconds: 800));
-    await snap(t, 'guest_04_join_sheet');
-
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await capture(t, 'guest_04_join_sheet');
     await t.tap(find.textContaining('Join queue ·'));
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    final c = controllerOf(t);
+    final me = c.session!.selfId;
+    await pumpUntil(t, () => admin.state.entryOf(me) != null, what: 'guest queued');
+
+    // Ben asks to trade places; the guest accepts.
+    bots[1].send('swap_request', {'id': admin.state.entryOf(me)!.id});
+    await pumpUntilFound(t, find.text('Ben wants to swap'), timeout: const Duration(seconds: 10));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await capture(t, 'guest_05_swap_request');
+    await t.tap(find.text('Swap'));
+    await pumpUntil(t, () => admin.state.positionOf(me) == 2, what: 'swap accepted');
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    await capture(t, 'guest_06_swapped');
+
+    // The admin meets Ana: no timer anywhere.
+    admin.send('start', {'id': admin.state.entryOf('bot-ana')!.id});
     await pumpFor(t, const Duration(milliseconds: 2500));
-    await snap(t, 'guest_05_in_queue');
+    await capture(t, 'guest_07_ana_in_meeting');
 
-    await pumpUntilFound(t, find.text('You’re up!'), timeout: const Duration(minutes: 4));
+    // The admin completes Ana's meeting: it flies into "Completed" here too.
+    admin.send('finish', {'id': admin.state.active!.id});
+    await pumpFor(t, const Duration(milliseconds: 420));
+    await capture(t, 'guest_08_flying');
     await pumpFor(t, const Duration(milliseconds: 1600));
-    await capture(t, 'cap_01_your_turn');
-    await pumpFor(t, const Duration(milliseconds: 600));
-    await snap(t, 'guest_06_your_turn');
+    await capture(t, 'guest_09_youre_next');
 
-    await t.tap(find.text('I’m heading in'));
-    await pumpFor(t, const Duration(seconds: 4));
-    await capture(t, 'cap_02_in_session');
-    await snap(t, 'guest_07_in_session');
+    // The admin calls the guest in.
+    admin.send('start', {'id': admin.state.entryOf(me)!.id});
+    await pumpUntilFound(t, find.text('You’re up!'), timeout: const Duration(seconds: 10));
+    await pumpFor(t, const Duration(milliseconds: 1600));
+    await capture(t, 'guest_10_youre_up');
+    await t.tap(find.text('On my way'));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await capture(t, 'guest_11_in_meeting');
 
-    await pumpFor(t, const Duration(seconds: 3));
-    final g = await t.startGesture(t.getCenter(find.text('Hold when you’re done').first));
-    await pumpFor(t, const Duration(milliseconds: 550));
-    await capture(t, 'cap_03_holding');
-    mark('guest_08_holding');
-    await pumpFor(t, const Duration(milliseconds: 700));
-    await g.up();
-    await pumpFor(t, const Duration(milliseconds: 180));
-    await capture(t, 'cap_04_burst');
-    mark('guest_09_burst');
-    await pumpFor(t, const Duration(seconds: 3));
-    await snap(t, 'guest_10_after');
-    await pumpFor(t, const Duration(seconds: 40));
-    await snap(t, 'guest_11_final');
-  }, timeout: const Timeout(Duration(minutes: 12)));
+    // Guests can't end their own meeting.
+    expect(find.textContaining('will mark it complete'), findsWidgets);
+    admin.send('finish', {'id': admin.state.active!.id});
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    admin.send('set_next', {'id': admin.state.completed.first.id, 'text': 'Next week · w/c Mon 7 Dec'});
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await capture(t, 'guest_12_next_toast');
+
+    // History, no sign-in: Ana's topic is hidden, the guest's own is shown.
+    await t.tap(find.byIcon(CupertinoIcons.clock).first);
+    await pumpUntilFound(t, find.text('Ashok'), timeout: const Duration(seconds: 10));
+    await t.tap(find.text('Ashok'));
+    await pumpFor(t, const Duration(milliseconds: 1000));
+    expect(find.textContaining('Promo discussion'), findsOneWidget);
+    expect(find.textContaining('Q4 roadmap'), findsNothing);
+    await capture(t, 'guest_13_history');
+
+    for (final b in bots) {
+      await b.close();
+    }
+    await admin.close();
+  }, timeout: const Timeout(Duration(minutes: 6)));
 }
