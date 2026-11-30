@@ -10,6 +10,7 @@ import '../../app_controller.dart';
 import '../../core/format.dart';
 import '../../models/member.dart';
 import '../../models/room_state.dart';
+import '../../models/saved_room.dart';
 import '../../net/client_session.dart';
 import '../../net/discovery.dart';
 import '../../net/host_session.dart';
@@ -114,7 +115,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _pushRoom(s, origin);
   }
 
-  Future<void> _create() async {
+  Future<void> _create([SavedRoom? again]) async {
     final app = AppScope.read(context);
     if (!app.isAdmin) return;
     final current = app.session;
@@ -124,14 +125,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final r = await showGlassSheet<CreateRoomResult>(
       context,
-      builder: (_) => const CreateRoomSheet(),
+      builder: (_) => CreateRoomSheet(initial: again),
     );
     if (r == null || !mounted) return;
     setState(() => _creating = true);
     try {
       final s = await app.hostRoom(
         name: r.name,
-        emoji: r.emoji,
         meetingWith: r.meetingWith,
         availableFrom: r.availableFrom,
         availableMinutes: r.availableMinutes,
@@ -165,6 +165,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _history() => Navigator.of(context).push(LiquidPageRoute(builder: (_) => const HistoryScreen()));
+
+  Future<void> _forget(SavedRoom room) async {
+    final ok = await confirmGlass(
+      context,
+      title: 'Remove “${room.name}”?',
+      message: 'It won’t be offered under “Your rooms” any more. Meeting history stays.',
+      confirmLabel: 'Remove',
+      icon: CupertinoIcons.trash,
+    );
+    if (ok && mounted) await AppScope.read(context).forgetRoom(room);
+  }
 
   Future<void> _profile() async {
     final app = AppScope.read(context);
@@ -278,6 +289,22 @@ class _HomeScreenState extends State<HomeScreen> {
                       room: app.resumableRoom!,
                       onResume: (c) => _resume(c, app.resumableRoom!),
                       onDiscard: app.discardResumable,
+                    ),
+                  ),
+                ),
+              if (app.isAdmin && app.session == null && app.savedRooms.isNotEmpty)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 30, hPad, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 940),
+                        child: _YourRooms(
+                          rooms: app.savedRooms,
+                          onOpen: _create,
+                          onForget: _forget,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -467,23 +494,12 @@ class _Header extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          LiveDot(
-                            size: 7,
-                            color: ips.isEmpty ? Palette.pine : Palette.mint,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              ips.isEmpty
-                                  ? 'Not on a local network'
-                                  : 'On local network · ${ips.first}',
-                              style: T.caption,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
+                      Text(
+                        ips.isEmpty
+                            ? 'Not on a local network'
+                            : 'On local network · ${ips.first}',
+                        style: T.caption,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   )
@@ -571,36 +587,6 @@ class _EmptyNearby extends StatelessWidget {
           .scaleXY(begin: 0.94, end: 1, curve: Curves.easeOutCubic);
 }
 
-class _EmojiCircle extends StatelessWidget {
-  const _EmojiCircle(this.emoji, {this.size = 52});
-  final String emoji;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      gradient: const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Palette.pine, Palette.forest],
-      ),
-      border: Border.all(color: Palette.mint.withValues(alpha: 0.25)),
-      boxShadow: [
-        BoxShadow(
-          color: Palette.ink.withValues(alpha: 0.5),
-          blurRadius: 12,
-          offset: const Offset(0, 6),
-        ),
-      ],
-    ),
-    child: Text(emoji, style: TextStyle(fontSize: size * 0.5, height: 1.1)),
-  );
-}
-
 class _RoomCard extends StatelessWidget {
   const _RoomCard({
     super.key,
@@ -636,7 +622,7 @@ class _RoomCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        _EmojiCircle(room.emoji),
+                        const RoomBadge(),
                         const SizedBox(width: 14),
                         Expanded(
                           child: Column(
@@ -703,10 +689,9 @@ class _RoomCard extends StatelessWidget {
             ),
           ),
         )
-        .animate(delay: (90 * index).ms)
-        .fadeIn(duration: 500.ms)
-        .moveY(begin: 26, end: 0, duration: 600.ms, curve: Curves.easeOutCubic)
-        .blurXY(begin: 10, end: 0);
+        .animate(delay: (60 * index).ms)
+        .fadeIn(duration: 350.ms)
+        .moveY(begin: 12, end: 0, duration: 350.ms, curve: Curves.easeOutCubic);
   }
 }
 
@@ -720,7 +705,7 @@ class _LiveStatus extends StatelessWidget {
     if (!room.reachable) {
       return Row(
         children: [
-          const LiveDot(size: 7, color: Palette.pine, animate: false),
+          const LiveDot(size: 7, color: Palette.pine),
           const SizedBox(width: 8),
           Text('Host unreachable', style: T.caption),
         ],
@@ -774,7 +759,7 @@ class _LiveStatus extends StatelessWidget {
     }
     return Row(
       children: [
-        LiveDot(size: 8, color: available ? Palette.mint : Palette.sage, animate: available),
+        LiveDot(size: 8, color: available ? Palette.mint : Palette.sage),
         const SizedBox(width: 8),
         Flexible(
           child: Text(
@@ -785,6 +770,77 @@ class _LiveStatus extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// The admin's earlier rooms: open one again with a tap, only choosing when
+/// they're available this time.
+class _YourRooms extends StatelessWidget {
+  const _YourRooms({required this.rooms, required this.onOpen, required this.onForget});
+  final List<SavedRoom> rooms;
+  final void Function(SavedRoom room) onOpen;
+  final void Function(SavedRoom room) onForget;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 14),
+          child: SectionHeader(title: 'Your rooms', count: rooms.length),
+        ),
+        Glass(
+          radius: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Column(
+            children: [
+              for (var i = 0; i < rooms.length && i < 4; i++) ...[
+                if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: [
+                      const RoomBadge(size: 40),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(rooms[i].name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline),
+                            Text(
+                              'Last opened ${fmtRelativeDay(rooms[i].usedAt, now).toLowerCase()} · '
+                              '${fmtMinutes(rooms[i].minutes)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: T.caption,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GlassButton(
+                        label: 'Open',
+                        icon: CupertinoIcons.arrow_right,
+                        height: 42,
+                        onTap: () => onOpen(rooms[i]),
+                      ),
+                      const SizedBox(width: 4),
+                      GlassIconButton(
+                        icon: CupertinoIcons.xmark,
+                        size: 36,
+                        onTap: () => onForget(rooms[i]),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ).animate().fadeIn(duration: 350.ms);
   }
 }
 
@@ -836,7 +892,7 @@ class _CurrentRoomCard extends StatelessWidget {
                         Ripples(
                           size: 64,
                           count: 3,
-                          child: _EmojiCircle(session.displayEmoji, size: 44),
+                          child: const RoomBadge(size: 44),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -905,7 +961,7 @@ class _ResumeCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                _EmojiCircle(room.emoji),
+                const RoomBadge(),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(

@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../theme/app_theme.dart';
-import 'liquid_background.dart';
 
 /// Rebuilds every [interval] — for countdowns and ETAs.
 class TickBuilder extends StatefulWidget {
@@ -38,56 +38,45 @@ class _TickBuilderState extends State<TickBuilder> {
   Widget build(BuildContext context) => widget.builder(context);
 }
 
-/// Breathing presence dot.
+/// A small status dot (still, not pulsing).
 class LiveDot extends StatelessWidget {
-  const LiveDot({super.key, this.size = 8, this.color = Palette.mint, this.animate = true});
+  const LiveDot({super.key, this.size = 8, this.color = Palette.mint});
   final double size;
   final Color color;
-  final bool animate;
 
   @override
-  Widget build(BuildContext context) {
-    final dot = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: color,
-        boxShadow: [BoxShadow(color: color.withValues(alpha: 0.8), blurRadius: size)],
-      ),
-    );
-    if (!animate) return dot;
-    // Painted on the shared 30 fps ambient clock in its own layer, rather than
-    // a 60 fps opacity layer + transform per dot.
-    return AmbientPaint(size: Size.square(size), painter: _BreathPainter(color));
-  }
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: color,
+          boxShadow: [BoxShadow(color: color.withValues(alpha: 0.5), blurRadius: size * 0.8)],
+        ),
+      );
 }
 
-/// The [LiveDot] breathing: grows 0.75→1.15× and brightens, then back.
-class _BreathPainter extends CustomPainter {
-  _BreathPainter(this.color) : super(repaint: AmbientClock.instance);
-  final Color color;
+/// A room's mark: a calm disc with a people glyph.
+class RoomBadge extends StatelessWidget {
+  const RoomBadge({super.key, this.size = 52});
+  final double size;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final p = AmbientClock.instance.phase(const Duration(milliseconds: 1800));
-    final k = Curves.easeInOut.transform(p < 0.5 ? p * 2 : 2 - p * 2);
-    final scale = 0.75 + 0.40 * k;
-    final alpha = 0.55 + 0.45 * k;
-    final c = size.center(Offset.zero);
-    final r = size.shortestSide / 2 * scale;
-    canvas.drawCircle(
-      c,
-      r,
-      Paint()
-        ..color = color.withValues(alpha: color.a * 0.8 * alpha)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, Shadow.convertRadiusToSigma(size.shortestSide) * scale),
-    );
-    canvas.drawCircle(c, r, Paint()..color = color.withValues(alpha: color.a * alpha));
-  }
-
-  @override
-  bool shouldRepaint(covariant _BreathPainter old) => old.color != color;
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Palette.pine, Palette.forest],
+          ),
+          border: Border.all(color: Palette.mint.withValues(alpha: 0.25)),
+        ),
+        child: Icon(CupertinoIcons.person_2_fill, size: size * 0.42, color: Palette.mint),
+      );
 }
 
 class SectionHeader extends StatelessWidget {

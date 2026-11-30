@@ -100,19 +100,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   child: Column(
                     children: [
                       SizedBox(height: wide ? 40 : 8),
-                      PaletteLogo(width: wide ? 170 : 120, animateIn: !widget.canGoBack),
+                      PaletteLogo(width: wide ? 170 : 120, animateIn: false),
                       const SizedBox(height: 20),
-                      Text('Call Slot', style: T.largeTitle.copyWith(fontSize: 40))
-                          .animate(delay: widget.canGoBack ? 0.ms : 850.ms)
-                          .fadeIn(duration: 600.ms)
-                          .blurXY(begin: 14, end: 0, duration: 700.ms)
-                          .moveY(begin: 16, end: 0, curve: Curves.easeOutCubic),
+                      Text('Call Slot', style: T.largeTitle.copyWith(fontSize: 40)),
                       const SizedBox(height: 8),
                       Text(
                         'Take turns, not queues.\nLine up for meetings from your desk.',
                         textAlign: TextAlign.center,
                         style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
-                      ).animate(delay: widget.canGoBack ? 100.ms : 1000.ms).fadeIn(duration: 600.ms).moveY(begin: 10, end: 0),
+                      ),
                       const SizedBox(height: 26),
                       LiquidSelector<UserRole>(
                         values: UserRole.values,
@@ -122,7 +118,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           _role = r;
                           _error = null;
                         }),
-                      ).animate(delay: widget.canGoBack ? 150.ms : 1100.ms).fadeIn(duration: 500.ms),
+                      ),
                       const SizedBox(height: 14),
                       Glass(
                         radius: 32,
@@ -139,10 +135,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             ),
                           ),
                         ),
-                      )
-                          .animate(delay: widget.canGoBack ? 200.ms : 1150.ms)
-                          .fadeIn(duration: 600.ms)
-                          .moveY(begin: 34, end: 0, duration: 700.ms, curve: Curves.easeOutCubic),
+                      ),
                       AnimatedSize(
                         duration: const Duration(milliseconds: 300),
                         child: _error == null
@@ -164,7 +157,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         icon: _role == UserRole.guest ? CupertinoIcons.arrow_right : CupertinoIcons.lock_open_fill,
                         busy: _busy,
                         onTap: _valid ? _continue : null,
-                      ).animate(delay: widget.canGoBack ? 250.ms : 1350.ms).fadeIn(duration: 500.ms).scaleXY(begin: 0.9, end: 1, curve: Curves.easeOutBack),
+                      ),
                       const SizedBox(height: 16),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -176,7 +169,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 style: T.caption, textAlign: TextAlign.center),
                           ),
                         ],
-                      ).animate(delay: widget.canGoBack ? 300.ms : 1550.ms).fadeIn(duration: 600.ms),
+                      ),
                     ],
                   ),
                 ),
@@ -190,7 +183,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
           ],
         ),
-      )),
+      )).animate().fadeIn(duration: 300.ms, curve: Curves.easeOut),
     );
   }
 

@@ -7,31 +7,24 @@ import '../../theme/app_theme.dart';
 import 'glass.dart';
 import 'liquid_background.dart';
 
-/// The page underneath recedes: it blurs, shrinks slightly and fades.
-/// Widget structure stays identical at rest so the page is never remounted.
+/// The page underneath fades back. Widget structure stays identical at rest
+/// so the page is never remounted.
 Widget _recede(Animation<double> secondary, Widget child) => AnimatedBuilder(
       animation: secondary,
       child: child,
       builder: (context, child) {
         final o = Curves.easeOutCubic.transform(secondary.value);
-        return Opacity(
-          opacity: (1 - o).clamp(0.0, 1.0),
-          child: ImageFiltered(
-            enabled: o > 0.01,
-            imageFilter: ImageFilter.blur(sigmaX: 10 * o, sigmaY: 10 * o),
-            child: Transform.scale(scale: 1 - 0.05 * o, child: child),
-          ),
-        );
+        return Opacity(opacity: (1 - o).clamp(0.0, 1.0), child: child);
       },
     );
 
-/// visionOS-style push: the new page sharpens into focus from a blur while
-/// scaling up; the old one blurs and falls back.
+/// A calm push: the new page fades in while gliding up a few points. No blur
+/// or scaling, so nothing looks distorted while it settles.
 class LiquidPageRoute<R> extends PageRouteBuilder<R> {
   LiquidPageRoute({required WidgetBuilder builder, super.settings})
       : super(
-          transitionDuration: const Duration(milliseconds: 650),
-          reverseTransitionDuration: const Duration(milliseconds: 460),
+          transitionDuration: const Duration(milliseconds: 320),
+          reverseTransitionDuration: const Duration(milliseconds: 260),
           pageBuilder: (context, _, _) => builder(context),
           transitionsBuilder: (context, animation, secondary, child) {
             final curved = CurvedAnimation(
@@ -44,14 +37,9 @@ class LiquidPageRoute<R> extends PageRouteBuilder<R> {
               child: child,
               builder: (context, child) {
                 final v = curved.value;
-                final blur = (1 - v) * 18;
                 return Opacity(
                   opacity: v.clamp(0.0, 1.0),
-                  child: ImageFiltered(
-                    enabled: blur > 0.2,
-                    imageFilter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-                    child: Transform.scale(scale: 0.94 + 0.06 * v, child: child),
-                  ),
+                  child: Transform.translate(offset: Offset(0, 14 * (1 - v)), child: child),
                 );
               },
             );

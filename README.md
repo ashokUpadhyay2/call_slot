@@ -77,7 +77,10 @@ lock for a trusted office, not real security.
 
 1. The admin signs in and taps **Create a room** ("1:1s with Priya"), saying
    when they're available for meetings (from now or a set time) and for how
-   long.
+   long. "Who are people meeting?" starts as the admin's name. Rooms are
+   remembered under **Your rooms** on the admin's home screen: next time,
+   **Open** brings the room back with its details filled in, so only the
+   available time needs choosing.
 2. Guests enter just their name, see the room under **Rooms nearby**, and
    **Join the queue** with the time they need (5–60 min presets or ±5 steps)
    and an optional topic. Only what still fits in the admin's available time

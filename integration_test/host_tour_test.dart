@@ -166,5 +166,30 @@ void main() {
     for (final b in bots) {
       await b.close();
     }
+
+    // End the room; next time it's one tap away under "Your rooms".
+    await t.tap(find.byIcon(CupertinoIcons.chevron_back).first);
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await t.tap(find.byIcon(CupertinoIcons.ellipsis).first);
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await t.tap(find.text('End room for everyone'));
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await t.tap(find.text('End room'));
+    await pumpUntilFound(t, find.text('Your rooms'), timeout: const Duration(seconds: 10));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await capture(t, 'admin_14_your_rooms');
+
+    await t.tap(find.text('Open'));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    expect(find.text('Open room'), findsWidgets);
+    final fields2 = find.byType(EditableText);
+    expect(t.widget<EditableText>(fields2.at(0)).controller.text, '1:1s with Priya');
+    expect(t.widget<EditableText>(fields2.at(1)).controller.text, 'Priya · Eng Manager');
+    await capture(t, 'admin_15_reopen_sheet');
+    await t.ensureVisible(find.text('Open room').last);
+    await t.tap(find.text('Open room').last);
+    await pumpUntil(t, () => controllerOf(t).session is HostSession, what: 'room reopened');
+    expect((controllerOf(t).session! as HostSession).state.name, '1:1s with Priya');
+    await pumpFor(t, const Duration(milliseconds: 1500));
   }, timeout: const Timeout(Duration(minutes: 6)));
 }

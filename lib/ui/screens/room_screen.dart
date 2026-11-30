@@ -573,7 +573,7 @@ class _ConnectingView extends StatelessWidget {
                   width: 100,
                   height: 100,
                   highlight: !failed,
-                  child: Center(child: Text(session.displayEmoji, style: const TextStyle(fontSize: 44))),
+                  child: const Center(child: Icon(CupertinoIcons.person_2_fill, size: 40, color: Palette.mint)),
                 ),
               ),
               const SizedBox(height: 10),

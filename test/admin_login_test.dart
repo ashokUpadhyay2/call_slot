@@ -55,6 +55,28 @@ void main() {
     expect(c.isAdmin, isFalse);
   });
 
+  test('rooms the admin opens are remembered for next time, most recent first', () async {
+    final c = await fresh();
+    await c.loginAdmin(name: 'Priya', username: kAdminUsername, password: kAdminPassword);
+    await c.hostRoom(name: '1:1s with Priya', meetingWith: 'Priya', availableMinutes: 90);
+    await c.leaveSession();
+    await c.hostRoom(name: 'Design reviews', meetingWith: 'Priya', availableMinutes: 60);
+    await c.leaveSession();
+    await c.hostRoom(name: '1:1S WITH PRIYA ', meetingWith: 'Priya Sharma', availableMinutes: 120);
+    await c.leaveSession();
+
+    expect(c.savedRooms.map((r) => r.name), ['1:1S WITH PRIYA', 'Design reviews']);
+    expect(c.savedRooms.first.minutes, 120);
+    expect(c.savedRooms.first.meetingWith, 'Priya Sharma');
+
+    // Survives a restart; and can be forgotten.
+    final again = AppController();
+    await again.init();
+    expect(again.savedRooms.length, 2);
+    await again.forgetRoom(again.savedRooms.last);
+    expect(again.savedRooms.map((r) => r.name), ['1:1S WITH PRIYA']);
+  });
+
   test('older per-device admin accounts are cleared; their users become guests', () async {
     final c = await fresh({'member_name': 'Priya', 'role': 'guest', 'admin_account_v1': '{"u":"priya"}'});
     expect(c.isAdmin, isFalse);

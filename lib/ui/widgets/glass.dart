@@ -379,10 +379,22 @@ class _RenderRefraction extends RenderBox {
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
 
+  /// Inside something fading (an entrance, a page transition) the glass is
+  /// drawn offscreen, where the shader's screen coordinates don't line up and
+  /// it would bend the wrong part of the screen. Clear glass then just shows
+  /// what's behind it until the fade is done.
+  bool get _fading {
+    for (var node = parent; node != null; node = node.parent) {
+      if (node is RenderOpacity && node.opacity < 1) return true;
+      if (node is RenderAnimatedOpacity && node.opacity.value < 1) return true;
+    }
+    return false;
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final program = LiquidGlassShader._program;
-    if (program == null || size.isEmpty) return;
+    if (program == null || size.isEmpty || _fading) return;
     final global = MatrixUtils.transformRect(getTransformTo(null), offset & size);
     if (global.isEmpty || !global.isFinite) return;
     final scale = global.width / size.width;

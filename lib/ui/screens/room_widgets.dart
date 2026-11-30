@@ -84,7 +84,7 @@ class RoomHeader extends StatelessWidget {
           const SizedBox(height: 14),
           Row(
             children: [
-              _EmojiBubble(st.emoji),
+              const RoomBadge(size: 46),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -105,7 +105,7 @@ class RoomHeader extends StatelessWidget {
         children: [
           GlassIconButton(icon: CupertinoIcons.chevron_back, onTap: onBack),
           const SizedBox(width: 12),
-          _EmojiBubble(st.emoji),
+          const RoomBadge(size: 46),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -130,24 +130,6 @@ class RoomHeader extends StatelessWidget {
   }
 }
 
-class _EmojiBubble extends StatelessWidget {
-  const _EmojiBubble(this.emoji);
-  final String emoji;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 46,
-        height: 46,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: const LinearGradient(colors: [Palette.pine, Palette.forest]),
-          border: Border.all(color: Palette.mint.withValues(alpha: 0.25)),
-        ),
-        child: Text(emoji, style: const TextStyle(fontSize: 22, height: 1.1)),
-      );
-}
-
 class _LinkBadge extends StatelessWidget {
   const _LinkBadge({required this.session});
   final RoomSession session;
@@ -167,11 +149,10 @@ class _LinkBadge extends StatelessWidget {
         key: ValueKey(label),
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (live)
-            const LiveDot(size: 6)
-          else
+          if (!live) ...[
             const CupertinoActivityIndicator(radius: 5, color: Palette.sage),
-          const SizedBox(width: 5),
+            const SizedBox(width: 5),
+          ],
           Text(label, style: T.overline.copyWith(fontSize: 10, color: live ? Palette.mint : Palette.sage)),
         ],
       ),
@@ -614,7 +595,7 @@ class _AvailableView extends StatelessWidget {
           size: orbSize,
           progress: 0,
           idle: true,
-          child: Text(st.emoji, style: TextStyle(fontSize: orbSize * 0.22)),
+          child: Icon(CupertinoIcons.person_2_fill, size: orbSize * 0.2, color: Palette.mint),
         ),
         const SizedBox(height: 14),
         Text(title, textAlign: TextAlign.center, style: T.title.copyWith(fontSize: 24)),

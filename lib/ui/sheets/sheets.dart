@@ -7,6 +7,7 @@ import '../../app_controller.dart';
 import '../../core/format.dart';
 import '../../core/room_engine.dart';
 import '../../models/member.dart';
+import '../../models/saved_room.dart';
 import '../../models/room_state.dart';
 import '../../net/host_session.dart';
 import '../../net/net_utils.dart';
@@ -136,31 +137,56 @@ Future<bool> confirmGlass(
 // Create room
 
 class CreateRoomResult {
-  const CreateRoomResult(this.name, this.emoji, this.meetingWith, this.availableFrom, this.availableMinutes);
+  const CreateRoomResult(this.name, this.meetingWith, this.availableFrom, this.availableMinutes);
   final String name;
-  final String emoji;
   final String meetingWith;
   final DateTime availableFrom;
   final int availableMinutes;
 }
 
+/// Opens a room. The admin's earlier rooms are offered (and the most recent
+/// one, or [initial], filled in), so a regular room only needs its time.
 class CreateRoomSheet extends StatefulWidget {
-  const CreateRoomSheet({super.key});
+  const CreateRoomSheet({super.key, this.initial});
+
+  /// A saved room to open again.
+  final SavedRoom? initial;
+
   @override
   State<CreateRoomSheet> createState() => _CreateRoomSheetState();
 }
 
 class _CreateRoomSheetState extends State<CreateRoomSheet> {
-  static const _emojis = ['☕️', '💬', '🎯', '🧭', '📈', '💡', '🌿', '🛋️', '🚪', '🗂️', '🧑‍💻', '📞'];
   final _name = TextEditingController();
-  late final TextEditingController _with;
-  String _emoji = _emojis.first;
+  final _with = TextEditingController();
   AvailabilityChoice _window = AvailabilityChoice.now(120);
+  List<SavedRoom> _saved = const [];
+  String? _picked;
 
   @override
   void initState() {
     super.initState();
-    _with = TextEditingController(text: AppScope.read(context).profile?.name ?? '');
+    final app = AppScope.read(context);
+    _saved = app.savedRooms;
+    final start = widget.initial ?? _saved.firstOrNull;
+    if (start != null) {
+      _use(start);
+    } else {
+      _with.text = app.profile?.name ?? '';
+    }
+  }
+
+  void _use(SavedRoom r) {
+    _name.text = r.name;
+    _with.text = r.meetingWith.isNotEmpty ? r.meetingWith : (AppScope.read(context).profile?.name ?? '');
+    _window = _window.copyWith(minutes: r.minutes);
+    _picked = r.key;
+  }
+
+  void _newRoom() {
+    _name.clear();
+    _with.text = AppScope.read(context).profile?.name ?? '';
+    _picked = null;
   }
 
   @override
@@ -175,63 +201,47 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
   void _submit() {
     if (!_valid) return;
     final w = _window.resolve(DateTime.now());
-    Navigator.pop(context, CreateRoomResult(_name.text.trim(), _emoji, _with.text.trim(), w.from, w.minutes));
+    Navigator.pop(context, CreateRoomResult(_name.text.trim(), _with.text.trim(), w.from, w.minutes));
   }
 
   @override
   Widget build(BuildContext context) {
+    final reopening = _picked != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SheetTitle('New room', 'Guests on this Wi-Fi will see it instantly.'),
-        const SizedBox(height: 18),
-        Center(
-          child: Glass(
-            radius: 44,
-            width: 88,
-            height: 88,
-            highlight: true,
-            child: Center(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 500),
-                transitionBuilder: (child, a) => ScaleTransition(
-                  scale: CurvedAnimation(parent: a, curve: Curves.elasticOut),
-                  child: FadeTransition(opacity: a, child: child),
-                ),
-                child: Text(_emoji, key: ValueKey(_emoji), style: const TextStyle(fontSize: 42)),
-              ),
-            ),
-          ),
+        _SheetTitle(
+          reopening ? 'Open room' : 'New room',
+          reopening ? 'Just set when you’re available.' : 'Guests on this Wi-Fi will see it instantly.',
         ),
-        const SizedBox(height: 14),
-        SizedBox(
-          height: 50,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            itemCount: _emojis.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) => Pressable(
-              onTap: () => setState(() => _emoji = _emojis[i]),
-              pressedScale: 0.85,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                width: 50,
-                height: 50,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _emojis[i] == _emoji ? Palette.mint.withValues(alpha: 0.22) : Palette.mint.withValues(alpha: 0.06),
-                  border: Border.all(
-                    color: _emojis[i] == _emoji ? Palette.mint : Palette.mint.withValues(alpha: 0.10),
-                    width: _emojis[i] == _emoji ? 1.6 : 1,
+        if (_saved.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          const Text('YOUR ROOMS', style: T.overline),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              children: [
+                for (final r in _saved) ...[
+                  ChipButton(
+                    label: r.name,
+                    selected: r.key == _picked,
+                    onTap: () => setState(() => _use(r)),
                   ),
+                  const SizedBox(width: 8),
+                ],
+                ChipButton(
+                  label: 'New room',
+                  icon: CupertinoIcons.add,
+                  selected: _picked == null,
+                  onTap: () => setState(_newRoom),
                 ),
-                child: Text(_emojis[i], style: const TextStyle(fontSize: 24, height: 1.1)),
-              ),
+              ],
             ),
           ),
-        ),
+        ],
         const SizedBox(height: 18),
         const Text('ROOM NAME', style: T.overline),
         const SizedBox(height: 8),
@@ -239,9 +249,12 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           controller: _name,
           hint: 'e.g. 1:1s with Priya',
           icon: CupertinoIcons.textformat,
-          autofocus: true,
+          autofocus: _saved.isEmpty,
           maxLength: 40,
-          onChanged: (_) => setState(() {}),
+          onChanged: (_) => setState(() {
+            final key = _name.text.trim().toLowerCase();
+            _picked = _saved.any((r) => r.key == key) ? key : null;
+          }),
           textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 14),
@@ -257,7 +270,19 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
         const SizedBox(height: 20),
         AvailabilityPicker(value: _window, onChanged: (v) => setState(() => _window = v)),
         const SizedBox(height: 22),
-        PrimaryButton(label: 'Create room', icon: CupertinoIcons.sparkles, onTap: _valid ? _submit : null),
+        PrimaryButton(
+          label: reopening ? 'Open room' : 'Create room',
+          icon: reopening ? CupertinoIcons.arrow_right : CupertinoIcons.add,
+          onTap: _valid ? _submit : null,
+        ),
+        if (!reopening) ...[
+          const SizedBox(height: 8),
+          Text(
+            'It’ll be saved under “Your rooms” so you can open it again in one tap.',
+            textAlign: TextAlign.center,
+            style: T.caption.copyWith(fontSize: 12),
+          ),
+        ],
       ],
     );
   }
@@ -1010,7 +1035,7 @@ class RoomMenuSheet extends StatelessWidget {
       children: [
         Row(
           children: [
-            _EmojiBadge(st.emoji, size: 54),
+            const RoomBadge(size: 54),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
@@ -1032,29 +1057,6 @@ class RoomMenuSheet extends StatelessWidget {
       ],
     );
   }
-}
-
-class _EmojiBadge extends StatelessWidget {
-  const _EmojiBadge(this.emoji, {this.size = 46});
-  final String emoji;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Palette.pine, Palette.forest],
-          ),
-          border: Border.all(color: Palette.mint.withValues(alpha: 0.25)),
-        ),
-        child: Text(emoji, style: TextStyle(fontSize: size * 0.48, height: 1.1)),
-      );
 }
 
 // -----------------------------------------------------------------------------

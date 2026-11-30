@@ -12,6 +12,7 @@ import 'models/meeting_record.dart';
 import 'models/member.dart';
 import 'models/room_event.dart';
 import 'models/room_state.dart';
+import 'models/saved_room.dart';
 import 'net/client_session.dart';
 import 'net/discovery.dart';
 import 'net/host_session.dart';
@@ -30,6 +31,9 @@ class AppController extends ChangeNotifier {
 
   /// Every meeting this device has run as admin.
   final MeetingLog meetingLog = MeetingLog();
+
+  /// Rooms the admin has opened before, most recent first.
+  List<SavedRoom> savedRooms = const [];
 
   RoomSession? _session;
   RoomSession? get session => _session;
@@ -66,6 +70,8 @@ class AppController extends ChangeNotifier {
   static const _kOldAdminAccount = 'admin_account_v1';
   static const _kHosted = 'hosted_room_v1';
   static const _kLog = 'meeting_log_v1';
+  static const _kSavedRooms = 'saved_rooms_v1';
+  static const _maxSavedRooms = 8;
 
   bool get isAdmin => role == UserRole.admin;
   bool get signedIn => profile != null && role != null;
@@ -93,6 +99,18 @@ class AppController extends ChangeNotifier {
       }
     }
     meetingLog.addListener(() => _prefs.setString(_kLog, jsonEncode(meetingLog.toJson())));
+
+    final rooms = _prefs.getString(_kSavedRooms);
+    if (rooms != null) {
+      try {
+        savedRooms = [
+          for (final r in jsonDecode(rooms) as List)
+            if (r is Map) SavedRoom.fromJson(Map<String, dynamic>.from(r)),
+        ];
+      } catch (_) {
+        await _prefs.remove(_kSavedRooms);
+      }
+    }
 
     final saved = _prefs.getString(_kHosted);
     if (saved != null) {
@@ -194,8 +212,29 @@ class AppController extends ChangeNotifier {
       onPersist: _persistHosted,
     );
     _resumableRoom = null;
+    if (restore == null && name.trim().isNotEmpty) {
+      await _rememberRoom(SavedRoom(
+        name: name.trim(),
+        meetingWith: meetingWith.trim(),
+        minutes: availableMinutes,
+        usedAt: DateTime.now(),
+      ));
+    }
     _attach(session);
     return session;
+  }
+
+  /// Keeps [room] at the top of [savedRooms], replacing one of the same name.
+  Future<void> _rememberRoom(SavedRoom room) async {
+    savedRooms = [room, ...savedRooms.where((r) => r.key != room.key)].take(_maxSavedRooms).toList();
+    await _prefs.setString(_kSavedRooms, jsonEncode([for (final r in savedRooms) r.toJson()]));
+    notifyListeners();
+  }
+
+  Future<void> forgetRoom(SavedRoom room) async {
+    savedRooms = [for (final r in savedRooms) if (r.key != room.key) r];
+    await _prefs.setString(_kSavedRooms, jsonEncode([for (final r in savedRooms) r.toJson()]));
+    notifyListeners();
   }
 
   ClientSession joinRoom({
