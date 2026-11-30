@@ -110,7 +110,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     final guests = groupByGuest(records).length;
 
-    return CustomScrollView(
+    // Cards share one backdrop capture.
+    return BackdropGroup(child: CustomScrollView(
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
       slivers: [
         if (!_local)
@@ -198,7 +199,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
         SliverToBoxAdapter(child: SizedBox(height: 40 + mq.padding.bottom)),
       ],
-    );
+    ));
   }
 }
 

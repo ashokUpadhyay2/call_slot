@@ -4,6 +4,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 
 import 'app.dart';
 import 'app_controller.dart';
+import 'ui/widgets/glass.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +27,6 @@ Future<void> main() async {
   }
 
   final controller = AppController();
-  await controller.init();
+  await Future.wait([controller.init(), LiquidGlassShader.load()]);
   runApp(CallSlotApp(controller: controller));
 }

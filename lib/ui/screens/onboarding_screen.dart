@@ -88,7 +88,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final label = _role == UserRole.guest ? 'Continue as guest' : 'Log in';
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: SafeArea(
+      body: BackdropGroup(child: SafeArea(
         child: Stack(
           children: [
             Center(
@@ -190,7 +190,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
           ],
         ),
-      ),
+      )),
     );
   }
 

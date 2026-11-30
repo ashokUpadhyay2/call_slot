@@ -106,14 +106,16 @@ lib/
   app_controller.dart   roles + admin login, meeting log, current session,
                         turn detection
   theme/         palette (#051F20 → #DAF1DE) + type ramp
-  ui/widgets/    glass, liquid background, liquid orb, swipe-to-complete,
+  ui/widgets/    glass (clear, refracting), liquid background, liquid orb,
+                 swipe-to-complete,
                  flight (card flying into "Completed"), island toasts,
                  animated queue, ripples, transitions…
   ui/screens/    welcome (guest / admin login), home (lobby), room,
                  meeting history, "you're up" overlay
   ui/sheets/     create room + availability, join queue, swaps, next meeting,
                  invite, profile…
-test/            engine rules + real host↔guest WebSocket round trips
+shaders/        liquid_glass.frag (edge refraction for glass panes)
+test/            engine rules, admin login, real host↔guest WebSocket round trips
 integration_test/ admin and guest tours (one device each, bots for the rest)
 ```
 
@@ -146,6 +148,12 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
 - **Guest identity is per device** (a random ID + chosen name), and history
   is listed by the name guests give. Guests can't act as the admin, but the
   app is built for a trusted office, not for adversarial use.
+- **Glass.** Panes are clear and bend what's behind them near the edges
+  (`shaders/liquid_glass.frag`, run as a backdrop filter). Panes on one screen
+  share a single backdrop capture; the floating docks add a light frost so
+  their text stays readable over cards. This needs Impeller (iOS, and Android
+  on most recent devices); elsewhere glass is clear without the bending.
+  `integration_test/glass_perf_test.dart` measures frame times.
 - **All devices need this version.** The room protocol changed (v2); the
   admin's device turns away older apps with an "Update Call Slot" message.
 - `wakelock_plus` is pinned to 1.5.x because 1.6+ requires a newer Flutter SDK

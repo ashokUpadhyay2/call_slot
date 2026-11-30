@@ -230,7 +230,9 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          CustomScrollView(
+          // Cards share one backdrop capture; the floating dock takes its own
+          // so it bends the cards scrolling under it.
+          BackdropGroup(child: CustomScrollView(
             physics: const BouncingScrollPhysics(
               parent: AlwaysScrollableScrollPhysics(),
             ),
@@ -333,7 +335,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: SizedBox(height: 150 + mq.padding.bottom),
               ),
             ],
-          ),
+          )),
           // Floating glass dock.
           Positioned(
             left: 0,
