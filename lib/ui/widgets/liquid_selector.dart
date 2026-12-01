@@ -83,7 +83,7 @@ class _LiquidSelectorState<V> extends State<LiquidSelector<V>> with SingleTicker
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(h),
-                      gradient: const LinearGradient(colors: [Palette.mint, Palette.sage]),
+                      gradient: LinearGradient(colors: [Palette.mint, Palette.sage]),
                       boxShadow: [BoxShadow(color: Palette.sage.withValues(alpha: 0.45), blurRadius: 16)],
                     ),
                   ),

@@ -96,11 +96,18 @@ class Glass extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Palette.mint.withValues(alpha: (highlight ? 0.12 : 0.055) * t),
-            Palette.mint.withValues(alpha: 0.012 * t),
-            Palette.pine.withValues(alpha: 0.07 * t),
-          ],
+          // Light mode: glass is whiter than the page, not darker.
+          colors: Palette.isLight
+              ? [
+                  Colors.white.withValues(alpha: (highlight ? 0.62 : 0.46) * t),
+                  Colors.white.withValues(alpha: 0.26 * t),
+                  Palette.pine.withValues(alpha: 0.16 * t),
+                ]
+              : [
+                  Palette.mint.withValues(alpha: (highlight ? 0.12 : 0.055) * t),
+                  Palette.mint.withValues(alpha: 0.012 * t),
+                  Palette.pine.withValues(alpha: 0.07 * t),
+                ],
           stops: const [0, 0.5, 1],
         ),
       ),
@@ -155,7 +162,7 @@ class Glass extends StatelessWidget {
           boxShadow: [
             if (elevated)
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.22),
+                color: Colors.black.withValues(alpha: Palette.isLight ? 0.08 : 0.22),
                 blurRadius: 34,
                 spreadRadius: -8,
                 offset: const Offset(0, 20),
@@ -187,6 +194,9 @@ class GlassRimPainter extends CustomPainter {
     final r = Radius.circular(radius.clamp(0, size.shortestSide / 2));
     final rrect = RRect.fromRectAndRadius(rect.deflate(0.5), r);
     double a(double v) => (v * strength).clamp(0.0, 1.0);
+    // On light glass the dark (foreground) part of the rim reads as an
+    // outline, so it is kept fainter.
+    final edge = Palette.isLight ? 0.45 : 1.0;
 
     canvas.save();
     canvas.clipRRect(rrect);
@@ -211,7 +221,7 @@ class GlassRimPainter extends CustomPainter {
           ..shader = LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.black.withValues(alpha: 0), Colors.black.withValues(alpha: 0.16)],
+            colors: [Colors.black.withValues(alpha: 0), Colors.black.withValues(alpha: Palette.isLight ? 0.05 : 0.16)],
             stops: const [0.6, 1],
           ).createShader(rect),
       );
@@ -242,10 +252,10 @@ class GlassRimPainter extends CustomPainter {
           end: Alignment.bottomRight,
           colors: [
             Colors.white.withValues(alpha: a(0.85)),
-            Palette.mint.withValues(alpha: a(0.22)),
-            Palette.mint.withValues(alpha: 0.06),
-            Palette.mint.withValues(alpha: 0.06),
-            Palette.mint.withValues(alpha: a(0.42)),
+            Palette.mint.withValues(alpha: a(0.22) * edge),
+            Palette.mint.withValues(alpha: 0.06 * edge),
+            Palette.mint.withValues(alpha: 0.06 * edge),
+            Palette.mint.withValues(alpha: a(0.42) * edge),
           ],
           stops: const [0, 0.2, 0.45, 0.78, 1],
         ).createShader(rect),

@@ -177,7 +177,7 @@ class _Track extends StatelessWidget {
         borderRadius: BorderRadius.circular(radius),
         gradient: LinearGradient(
           colors: armed
-              ? const [Palette.mint, Palette.sage]
+              ? [Palette.mint, Palette.sage]
               : [
                   Palette.sage.withValues(alpha: 0.10 + 0.35 * progress),
                   Palette.pine.withValues(alpha: 0.10 + 0.20 * progress),

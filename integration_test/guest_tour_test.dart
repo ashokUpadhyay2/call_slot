@@ -74,7 +74,7 @@ void main() {
       await capture(t, 'guest_02_home');
       await t.tap(find.text('1:1s with Priya'));
     } else {
-      await t.tap(find.text('By address'));
+      await t.tap(find.byIcon(CupertinoIcons.link));
       await pumpFor(t, const Duration(milliseconds: 900));
       await t.enterText(find.byType(EditableText).first, '127.0.0.1:${admin.port}');
       FocusManager.instance.primaryFocus?.unfocus();
@@ -85,8 +85,17 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 1500));
     await capture(t, 'guest_03_room');
 
+    // The app follows the system's light/dark setting live, mid-room.
+    final dispatcher = t.binding.platformDispatcher;
+    dispatcher.platformBrightnessTestValue =
+        dispatcher.platformBrightness == Brightness.dark ? Brightness.light : Brightness.dark;
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await capture(t, 'guest_03b_room_other_appearance');
+    dispatcher.clearPlatformBrightnessTestValue();
+    await pumpFor(t, const Duration(milliseconds: 900));
+
     // 25 minutes are left in Priya's hour: the sheet only offers what fits.
-    await t.tap(find.textContaining('Join the queue'));
+    await t.tap(find.textContaining('Join queue ·'));
     await pumpFor(t, const Duration(milliseconds: 1200));
     expect(find.text('30'), findsNothing);
     await t.tap(find.text('20'));
@@ -94,18 +103,18 @@ void main() {
     FocusManager.instance.primaryFocus?.unfocus();
     await pumpFor(t, const Duration(milliseconds: 900));
     await capture(t, 'guest_04_join_sheet');
-    await t.tap(find.textContaining('Join queue ·'));
+    await t.tap(find.text('Join queue · 20 min'));
     await pumpFor(t, const Duration(milliseconds: 1500));
     final c = controllerOf(t);
     final me = c.session!.selfId;
     await pumpUntil(t, () => admin.state.entryOf(me) != null, what: 'guest queued');
 
-    // Ben asks to trade places; the guest accepts.
+    // Ben asks to trade places: the prompt pops up on its own; the guest accepts.
     bots[1].send('swap_request', {'id': admin.state.entryOf(me)!.id});
-    await pumpUntilFound(t, find.text('Ben wants to swap'), timeout: const Duration(seconds: 10));
+    await pumpUntilFound(t, find.text('Ben wants to swap slots'), timeout: const Duration(seconds: 10));
     await pumpFor(t, const Duration(milliseconds: 1200));
     await capture(t, 'guest_05_swap_request');
-    await t.tap(find.text('Swap'));
+    await t.tap(find.text('Swap').last);
     await pumpUntil(t, () => admin.state.positionOf(me) == 2, what: 'swap accepted');
     await pumpFor(t, const Duration(milliseconds: 1500));
     await capture(t, 'guest_06_swapped');
@@ -142,7 +151,7 @@ void main() {
     // History, no sign-in: Ana's topic is hidden, the guest's own is shown.
     await t.tap(find.byIcon(CupertinoIcons.clock).first);
     await pumpUntilFound(t, find.text('Ashok'), timeout: const Duration(seconds: 10));
-    await t.tap(find.text('Ashok'));
+    await t.tap(find.text('Ashok').first); // the person filter
     await pumpFor(t, const Duration(milliseconds: 1000));
     expect(find.textContaining('Promo discussion'), findsOneWidget);
     expect(find.textContaining('Q4 roadmap'), findsNothing);

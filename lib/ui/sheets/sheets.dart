@@ -265,7 +265,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
         ),
         if (_saved.isNotEmpty) ...[
           const SizedBox(height: 18),
-          const Text('YOUR ROOMS', style: T.overline),
+          Text('YOUR ROOMS', style: T.overline),
           const SizedBox(height: 8),
           SizedBox(
             height: 36,
@@ -292,7 +292,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           ),
         ],
         const SizedBox(height: 18),
-        const Text('ROOM NAME', style: T.overline),
+        Text('ROOM NAME', style: T.overline),
         const SizedBox(height: 8),
         GlassField(
           controller: _name,
@@ -307,7 +307,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 14),
-        const Text('WHO ARE PEOPLE MEETING?', style: T.overline),
+        Text('WHO ARE PEOPLE MEETING?', style: T.overline),
         const SizedBox(height: 8),
         GlassField(
           controller: _with,
@@ -449,7 +449,7 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('WHEN ARE YOU AVAILABLE FOR MEETINGS?', style: T.overline),
+        Text('WHEN ARE YOU AVAILABLE FOR MEETINGS?', style: T.overline),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -486,8 +486,8 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
                   child: SizedBox(
                     height: 150,
                     child: CupertinoTheme(
-                      data: const CupertinoThemeData(
-                        brightness: Brightness.dark,
+                      data: CupertinoThemeData(
+                        brightness: Palette.brightness,
                         textTheme: CupertinoTextThemeData(
                           dateTimePickerTextStyle: TextStyle(
                             color: Palette.mint,
@@ -527,7 +527,7 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
               : const SizedBox(width: double.infinity),
         ),
         const SizedBox(height: 16),
-        const Text('FOR HOW LONG?', style: T.overline),
+        Text('FOR HOW LONG?', style: T.overline),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -786,7 +786,7 @@ class _JoinAddressSheetState extends State<JoinAddressSheet> {
         'If a room doesn’t show up automatically, ask the host for the address under “Invite”.',
       ),
       const SizedBox(height: 20),
-      const Text('HOST ADDRESS', style: T.overline),
+      Text('HOST ADDRESS', style: T.overline),
       const SizedBox(height: 8),
       GlassField(
         controller: _host,
@@ -798,7 +798,7 @@ class _JoinAddressSheetState extends State<JoinAddressSheet> {
         onChanged: (_) => setState(() {}),
       ),
       const SizedBox(height: 14),
-      const Text('PORT', style: T.overline),
+      Text('PORT', style: T.overline),
       const SizedBox(height: 8),
       GlassField(
         controller: _port,
@@ -887,6 +887,27 @@ class _ProfileSheetState extends State<ProfileSheet> {
           maxLength: 32,
           onChanged: (_) => setState(() {}),
         ),
+        const SizedBox(height: 12),
+        ListenableBuilder(
+          listenable: app,
+          builder: (context, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SettingRow(
+                icon: app.soundsOn ? CupertinoIcons.speaker_2_fill : CupertinoIcons.speaker_slash_fill,
+                title: 'Sounds',
+                subtitle: 'Joining a queue, meetings starting and ending',
+                value: app.soundsOn,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  app.setSoundsOn(v);
+                },
+              ),
+              const SizedBox(height: 8),
+              _AppearanceRow(value: app.appearance, onChanged: app.setAppearance),
+            ],
+          ),
+        ),
         const SizedBox(height: 18),
         PrimaryButton(
           label: 'Save',
@@ -910,6 +931,121 @@ class _ProfileSheetState extends State<ProfileSheet> {
       ],
     );
   }
+}
+
+/// Light, dark, or the phone's setting (the default).
+class _AppearanceRow extends StatelessWidget {
+  const _AppearanceRow({required this.value, required this.onChanged});
+  final Appearance value;
+  final ValueChanged<Appearance> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(18),
+      color: Palette.mint.withValues(alpha: 0.06),
+      border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              switch (value) {
+                Appearance.system => CupertinoIcons.circle_lefthalf_fill,
+                Appearance.light => CupertinoIcons.sun_max_fill,
+                Appearance.dark => CupertinoIcons.moon_fill,
+              },
+              color: Palette.sage,
+              size: 20,
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Appearance', style: T.headline.copyWith(fontWeight: FontWeight.w500)),
+                  Text(
+                    switch (value) {
+                      Appearance.system => 'Follows your phone’s light or dark setting',
+                      Appearance.light => 'Always light',
+                      Appearance.dark => 'Always dark',
+                    },
+                    style: T.caption.copyWith(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: LiquidSelector<Appearance>(
+            values: Appearance.values,
+            selected: value,
+            onChanged: onChanged,
+            label: (a) => a.label,
+            height: 44,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A labelled switch, e.g. "Sounds".
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Pressable(
+    onTap: () => onChanged(!value),
+    pressedScale: 0.98,
+    haptic: false,
+    child: Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        color: Palette.mint.withValues(alpha: 0.06),
+        border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: Palette.sage, size: 20),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: T.headline.copyWith(fontWeight: FontWeight.w500)),
+                Text(subtitle, style: T.caption.copyWith(fontSize: 12)),
+              ],
+            ),
+          ),
+          CupertinoSwitch(
+            value: value,
+            activeTrackColor: Palette.sage,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // -----------------------------------------------------------------------------
@@ -1087,10 +1223,10 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
                 text =
                     'Up to ${fmtMinutes(max)} fits in $with_’s available time';
               } else if (pos == 1 && st.active == null) {
-                text = 'You’ll be first in line · ${fmtMinutes(max)} open';
+                text = 'You’ll be first in line · ${fmtMinutes(max)} remaining';
               } else {
                 text =
-                    'You’ll be #$pos · around ${fmtTime(s.toLocal(sched.freeAt), use24h: use24h)} · ${fmtMinutes(max)} open';
+                    'You’ll be #$pos · around ${fmtTime(s.toLocal(sched.freeAt), use24h: use24h)} · ${fmtMinutes(max)} remaining';
               }
               return Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1452,7 +1588,7 @@ class InviteSheet extends StatelessWidget {
               radius: 34,
               width: 68,
               height: 68,
-              child: const Icon(
+              child: Icon(
                 CupertinoIcons.wifi,
                 color: Palette.mint,
                 size: 30,
@@ -1468,7 +1604,7 @@ class InviteSheet extends StatelessWidget {
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
         ),
         const SizedBox(height: 22),
-        const Text(
+        Text(
           'OR JOIN BY ADDRESS',
           textAlign: TextAlign.center,
           style: T.overline,
@@ -1520,7 +1656,7 @@ class InviteSheet extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const Icon(
+                      Icon(
                         CupertinoIcons.doc_on_doc,
                         color: Palette.sage,
                         size: 20,
@@ -1533,4 +1669,157 @@ class InviteSheet extends StatelessWidget {
       ],
     );
   }
+}
+
+// -----------------------------------------------------------------------------
+// Swap prompt
+
+/// Pops up on its own when another guest asks to trade places, wherever the
+/// guest is in the app. Closes itself if the request goes away (cancelled,
+/// answered on the room screen, or one of the slots moved on).
+class SwapPromptSheet extends StatefulWidget {
+  const SwapPromptSheet({super.key, required this.session, required this.request});
+  final RoomSession session;
+  final SwapRequest request;
+
+  @override
+  State<SwapPromptSheet> createState() => _SwapPromptSheetState();
+}
+
+class _SwapPromptSheetState extends State<SwapPromptSheet> {
+  bool _closed = false;
+
+  RoomSession get s => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    s.addListener(_check);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+  }
+
+  @override
+  void dispose() {
+    s.removeListener(_check);
+    super.dispose();
+  }
+
+  bool get _open =>
+      s.status != LinkStatus.ended && (s.state?.swaps.any((r) => r.id == widget.request.id) ?? false);
+
+  void _check() {
+    if (!_open) _close();
+  }
+
+  void _close() {
+    if (_closed || !mounted) return;
+    _closed = true;
+    Navigator.of(context).pop();
+  }
+
+  void _answer(bool accept) {
+    HapticFeedback.mediumImpact();
+    s.send('swap_respond', {'id': widget.request.id, 'accept': accept});
+    _close();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: s,
+    builder: (context, _) {
+      final st = s.state;
+      final from = st?.entryById(widget.request.fromEntryId);
+      final mine = st?.entryById(widget.request.toEntryId);
+      if (st == null || from == null || mine == null) return const SizedBox(height: 160);
+      final w = st.waiting;
+      final theirs = w.indexWhere((e) => e.id == from.id) + 1;
+      final my = w.indexWhere((e) => e.id == mine.id) + 1;
+      final etas = st.schedule(s.now()).etas;
+      final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+      String at(String id) {
+        final t = etas[id];
+        return t == null ? '' : fmtTime(s.toLocal(t), use24h: use24h);
+      }
+
+      final earlier = theirs < my;
+      final myNow = at(mine.id);
+      final myAfter = at(from.id);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _SwapSpot(member: from.member, position: theirs),
+              const SizedBox(width: 14),
+              Icon(CupertinoIcons.arrow_2_squarepath, color: Palette.mint, size: 28)
+                  .animate(onPlay: (c) => c.repeat())
+                  .rotate(begin: 0, end: 0.5, duration: 900.ms, curve: Curves.easeInOutBack)
+                  .then(delay: 1200.ms),
+              const SizedBox(width: 14),
+              _SwapSpot(member: mine.member, position: my, isMe: true),
+            ],
+          ).animate().fadeIn(duration: 300.ms).scaleXY(begin: 0.85, end: 1, curve: Curves.easeOutBack),
+          const SizedBox(height: 18),
+          Text(
+            '${from.member.firstName} wants to swap slots',
+            textAlign: TextAlign.center,
+            style: T.title,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            [
+              'You’d move ${earlier ? 'up' : 'back'} from #$my to #$theirs',
+              if (myNow.isNotEmpty && myAfter.isNotEmpty) 'around $myAfter instead of $myNow',
+            ].join(' · '),
+            textAlign: TextAlign.center,
+            style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.75)),
+          ),
+          if (from.minutes != mine.minutes) ...[
+            const SizedBox(height: 4),
+            Text(
+              '${from.member.firstName} asked for ${fmtMinutes(from.minutes)}, you for ${fmtMinutes(mine.minutes)}',
+              textAlign: TextAlign.center,
+              style: T.caption,
+            ),
+          ],
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              Expanded(
+                child: GlassButton(label: 'Decline', expand: true, onTap: () => _answer(false)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: PrimaryButton(
+                  label: 'Swap',
+                  icon: CupertinoIcons.arrow_up_arrow_down,
+                  height: 52,
+                  shimmer: false,
+                  onTap: () => _answer(true),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _SwapSpot extends StatelessWidget {
+  const _SwapSpot({required this.member, required this.position, this.isMe = false});
+  final Member member;
+  final int position;
+  final bool isMe;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Avatar(member: member, size: 58, ring: isMe),
+      const SizedBox(height: 6),
+      Tag(isMe ? 'YOU · #$position' : '#$position', filled: isMe),
+    ],
+  );
 }

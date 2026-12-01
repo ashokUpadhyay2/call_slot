@@ -1,16 +1,25 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app_controller.dart';
+import 'core/format.dart';
+import 'core/notifications.dart';
+import 'core/sounds.dart';
 import 'models/room_event.dart';
 import 'models/room_state.dart';
+import 'net/room_session.dart';
 import 'theme/app_theme.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/screens/onboarding_screen.dart';
 import 'ui/screens/room_widgets.dart' show meetingLabel;
 import 'ui/screens/your_turn_overlay.dart';
+import 'ui/sheets/sheets.dart' show SwapPromptSheet;
+import 'ui/widgets/transitions.dart' show showGlassSheet;
 import 'ui/widgets/island.dart';
 import 'ui/widgets/liquid_background.dart';
 
@@ -29,21 +38,27 @@ class CallSlotApp extends StatefulWidget {
 class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
   late final List<StreamSubscription<Object>> _subs;
 
+  /// On screen. While it isn't, room events become system notifications.
+  bool _foreground = true;
+
   AppController get c => widget.controller;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    c.addListener(_applyAppearance);
     _subs = [
       c.events.listen(_onEvent),
       c.turnCalls.listen(_onTurn),
+      c.swapPrompts.listen(_onSwapRequest),
     ];
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    c.removeListener(_applyAppearance);
     for (final s in _subs) {
       s.cancel();
     }
@@ -51,9 +66,97 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangePlatformBrightness() => _applyAppearance();
+
+  /// Light or dark changed: the phone's setting (when following it) or the
+  /// choice in the profile sheet. Repaints in place, keeping every screen.
+  void _applyAppearance() {
+    final b = c.appearance.resolve(WidgetsBinding.instance.platformDispatcher.platformBrightness);
+    if (b == Palette.brightness) return;
+    Palette.brightness = b;
+    SystemChrome.setSystemUIOverlayStyle(systemBarsStyle());
+    setState(() {});
+    refreshForPalette(context);
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     setBackdropPaused(state != AppLifecycleState.resumed);
     c.appLifecycleChanged(state);
+    // "inactive" alone (a system prompt, Control Centre) isn't leaving.
+    switch (state) {
+      case AppLifecycleState.resumed when !_foreground:
+        _foreground = true;
+        c.notifier.clear();
+      case AppLifecycleState.hidden || AppLifecycleState.paused when _foreground:
+        _foreground = false;
+        _onBackground();
+      default:
+        break;
+    }
+  }
+
+  /// Just left the app. A guest waiting in line gets a reminder scheduled
+  /// for when their turn is close, in case the system suspends the app before
+  /// the admin calls them. An iOS admin is reminded that the room pauses.
+  void _onBackground() {
+    final s = c.session;
+    final st = s?.state;
+    if (s == null || st == null || s.status == LinkStatus.ended) return;
+    final n = c.notifier;
+    if (s.isHost) {
+      if (Platform.isIOS && (st.waiting.isNotEmpty || st.active != null)) {
+        n.show(
+          Alert.hosting,
+          'Keep Call Slot open',
+          '“${st.name}” pauses while the app is in the background · ${st.waiting.length} waiting',
+        );
+      }
+      return;
+    }
+    final mine = st.entryOf(s.selfId);
+    if (mine == null || !mine.isWaiting) return;
+    final eta = st.schedule(s.now()).etas[mine.id];
+    if (eta == null) return;
+    final with_ = meetingLabel(st);
+    final at = s.toLocal(eta);
+    final remind = at.subtract(const Duration(minutes: 3));
+    if (remind.isAfter(DateTime.now().add(const Duration(seconds: 30)))) {
+      final use24h = PlatformDispatcher.instance.alwaysUse24HourFormat;
+      n.scheduleHeadsUp(
+        remind,
+        'Your turn is coming up',
+        'Around ${fmtTime(at, use24h: use24h)} with $with_. Open Call Slot so you’re ready when you’re called.',
+      );
+    } else if (st.positionOf(s.selfId) == 1) {
+      n.show(Alert.turn, 'You’re next in line', 'Keep Call Slot open so you see the moment $with_ calls you in.');
+    }
+  }
+
+  /// Room events as system notifications, while the app is in the background.
+  /// Only what's about me (as a guest) or my queue (as the admin).
+  void _notify(RoomEvent e, RoomSession s, {required bool mine, required bool aboutMe}) {
+    if (e.isError || mine) return;
+    final n = c.notifier;
+    if (s.isHost) {
+      if (e.kind case 'joined' || 'left' || 'swapped') n.show(Alert.queue, e.title, e.subtitle);
+      return;
+    }
+    if (!aboutMe) return;
+    final st = s.state;
+    final with_ = st == null ? 'The admin' : meetingLabel(st);
+    switch (e.kind) {
+      case 'called':
+        n.show(Alert.turn, 'You’re next!', '$with_ will call you in shortly.');
+      case 'started':
+        n.show(Alert.turn, 'You’re up!', '$with_ is ready for you. Head in now.');
+      case 'finished':
+        n.show(Alert.meeting, 'Meeting complete', e.subtitle);
+      case 'next':
+        n.show(Alert.meeting, e.title, e.subtitle);
+      case 'moved' || 'removed' || 'swapped' || 'swap_declined':
+        n.show(Alert.spot, e.title, e.subtitle);
+    }
   }
 
   void _onEvent(RoomEvent e) {
@@ -61,9 +164,21 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     if (s == null) return;
     final mine = e.actorId == s.selfId;
     final aboutMe = e.targetId == s.selfId;
+    // Chimes for the people involved: the guest it's about, and the admin.
+    final sfx = switch (e.kind) {
+      'joined' when mine || s.isHost => Sfx.queued,
+      'started' when aboutMe || s.isHost => Sfx.started,
+      'finished' when aboutMe || s.isHost => Sfx.ended,
+      _ => null,
+    };
+    if (sfx != null) c.sounds.play(sfx);
+    if (!_foreground) _notify(e, s, mine: mine, aboutMe: aboutMe);
     switch (e.kind) {
       // Meant for one person only.
       case 'swap_request' || 'swap_declined' || 'next' when !aboutMe:
+        return;
+      // The swap prompt pops up for this one (see [_onSwapRequest]).
+      case 'swap_request':
         return;
       // The full-screen "You're up!" handles this.
       case 'started' when aboutMe:
@@ -98,6 +213,30 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         _ => CupertinoIcons.bell_fill,
       };
 
+  /// Someone asked to trade places with me: ask right away, on whatever
+  /// screen I'm on, rather than waiting for me to open the room.
+  void _onSwapRequest(SwapRequest request) {
+    final nav = navigatorKey.currentState;
+    final s = c.session;
+    if (nav == null || s == null) return;
+    if (!_foreground) {
+      final st = s.state;
+      final from = st?.entryById(request.fromEntryId);
+      final w = st?.waiting ?? const [];
+      final theirs = w.indexWhere((e) => e.id == request.fromEntryId) + 1;
+      final my = w.indexWhere((e) => e.id == request.toEntryId) + 1;
+      c.notifier.show(
+        Alert.swap,
+        '${from?.member.firstName ?? 'Someone'} wants to swap slots',
+        theirs > 0 && my > 0
+            ? 'You’d move from #$my to #$theirs. Open Call Slot to answer.'
+            : 'Open Call Slot to answer.',
+      );
+    }
+    HapticFeedback.mediumImpact();
+    showGlassSheet<void>(nav.context, builder: (_) => SwapPromptSheet(session: s, request: request));
+  }
+
   void _onTurn(QueueEntry entry) {
     final nav = navigatorKey.currentState;
     final s = c.session;
@@ -114,7 +253,10 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         title: 'Call Slot',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
-        builder: (context, child) => LiquidBackground(child: child!),
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: systemBarsStyle(),
+          child: LiquidBackground(child: child!),
+        ),
         home: c.signedIn ? const HomeScreen() : const OnboardingScreen(),
       ),
     );

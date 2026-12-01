@@ -36,7 +36,7 @@ class PrimaryButton extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (busy)
-          const CupertinoActivityIndicator(color: Palette.ink, radius: 10)
+          CupertinoActivityIndicator(color: Palette.ink, radius: 10)
         else if (icon != null)
           Icon(icon, color: Palette.ink, size: 20),
         if (busy || icon != null) const SizedBox(width: 10),
@@ -56,7 +56,7 @@ class PrimaryButton extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 26),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(height / 2),
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [Palette.mint, Palette.sage],

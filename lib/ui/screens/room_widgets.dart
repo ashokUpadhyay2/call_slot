@@ -150,7 +150,7 @@ class _LinkBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (!live) ...[
-            const CupertinoActivityIndicator(radius: 5, color: Palette.sage),
+            CupertinoActivityIndicator(radius: 5, color: Palette.sage),
             const SizedBox(width: 5),
           ],
           Text(label, style: T.overline.copyWith(fontSize: 10, color: live ? Palette.mint : Palette.sage)),
@@ -177,7 +177,7 @@ class ReconnectBanner extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                   child: Row(
                     children: [
-                      const CupertinoActivityIndicator(color: Palette.mint, radius: 8),
+                      CupertinoActivityIndicator(color: Palette.mint, radius: 8),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text('Lost the admin’s device — reconnecting…', style: T.callout),
@@ -324,7 +324,7 @@ class _AdminActiveView extends StatelessWidget {
             children: [
               Text('Swipe right when the meeting is done', style: T.caption),
               const SizedBox(width: 6),
-              const Icon(CupertinoIcons.arrow_right, size: 14, color: Palette.sage)
+              Icon(CupertinoIcons.arrow_right, size: 14, color: Palette.sage)
                   .animate(onPlay: (c) => c.repeat(reverse: true))
                   .moveX(begin: -2, end: 4, duration: 700.ms, curve: Curves.easeInOut),
             ],
@@ -347,14 +347,14 @@ class MeetingTile extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(30),
-          gradient: const LinearGradient(
+          gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [Palette.pine, Palette.forest],
           ),
           border: Border.all(color: Palette.mint.withValues(alpha: completed ? 0.7 : 0.22), width: completed ? 1.4 : 1),
           boxShadow: [
-            BoxShadow(color: Palette.ink.withValues(alpha: 0.55), blurRadius: 18, offset: const Offset(0, 8)),
+            BoxShadow(color: Palette.shadow(0.55), blurRadius: 18, offset: const Offset(0, 8)),
             if (completed) BoxShadow(color: Palette.sage.withValues(alpha: 0.5), blurRadius: 24),
           ],
         ),
@@ -379,7 +379,7 @@ class MeetingTile extends StatelessWidget {
               ),
             ),
             if (completed)
-              const Icon(CupertinoIcons.checkmark_seal_fill, color: Palette.mint, size: 26)
+              Icon(CupertinoIcons.checkmark_seal_fill, color: Palette.mint, size: 26)
             else if (swipeable)
               const _Chevrons(),
           ],
@@ -630,6 +630,7 @@ class AvailabilityCard extends StatelessWidget {
           final bookedTo = sched.freeAt.difference(st.availableFrom).inSeconds.clamp(elapsed, total).toDouble();
           final queuedFrom = now.isAfter(st.availableFrom) ? now : st.availableFrom;
           final queued = max(0, (sched.freeAt.difference(queuedFrom).inSeconds / 60).round());
+          final spent = (elapsed / 60).round();
           final ended = st.hasEnded(now);
           final (tag, filled) = ended
               ? ('ENDED', false)
@@ -651,9 +652,9 @@ class AvailabilityCard extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      const Icon(CupertinoIcons.calendar_badge_plus, size: 14, color: Palette.sage),
+                      Icon(CupertinoIcons.calendar_badge_plus, size: 14, color: Palette.sage),
                       const SizedBox(width: 6),
-                      const Expanded(
+                      Expanded(
                         child: Text('AVAILABLE FOR MEETINGS', maxLines: 1, overflow: TextOverflow.ellipsis, style: T.overline),
                       ),
                       Tag(tag, filled: filled),
@@ -682,11 +683,19 @@ class AvailabilityCard extends StatelessWidget {
                   const SizedBox(height: 12),
                   _WindowBar(elapsed: elapsed / total, bookedTo: bookedTo / total),
                   const SizedBox(height: 12),
+                  // The coloured dots double as the bar's legend.
                   Row(
                     children: [
+                      Expanded(child: _MiniStat(label: 'SPENT', value: fmtMinutes(spent), dot: Palette.spent)),
+                      Expanded(child: _MiniStat(label: 'BOOKED', value: fmtMinutes(queued), dot: Palette.sage)),
+                      Expanded(
+                        child: _MiniStat(
+                          label: 'REMAINING',
+                          value: fmtMinutes(left),
+                          dot: Palette.mint.withValues(alpha: 0.22),
+                        ),
+                      ),
                       Expanded(child: _MiniStat(label: 'IN LINE', value: '${st.waiting.length}')),
-                      Expanded(child: _MiniStat(label: 'BOOKED', value: queued == 0 ? '0m' : fmtMinutes(queued))),
-                      Expanded(child: _MiniStat(label: 'OPEN', value: left == 0 ? '0m' : fmtMinutes(left))),
                     ],
                   ),
                 ],
@@ -697,7 +706,8 @@ class AvailabilityCard extends StatelessWidget {
       );
 }
 
-/// The window as a bar: time already past, time booked by the queue, open time.
+/// The window as a bar: time already spent, time booked by the queue, and
+/// the time remaining that nobody has asked for yet.
 class _WindowBar extends StatelessWidget {
   const _WindowBar({required this.elapsed, required this.bookedTo});
   final double elapsed;
@@ -725,16 +735,20 @@ class _WindowBar extends StatelessWidget {
                   width: w * v,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(5),
-                    gradient: const LinearGradient(colors: [Palette.sage, Palette.mint]),
+                    gradient: LinearGradient(colors: [Palette.sage, Palette.mint]),
                     boxShadow: [BoxShadow(color: Palette.sage.withValues(alpha: 0.5), blurRadius: 8)],
                   ),
                 ),
               ),
+              // Warm, so it doesn't sink into the green page behind it.
               Container(
                 width: w * elapsed,
                 decoration: BoxDecoration(
-                  color: Palette.pine,
                   borderRadius: BorderRadius.circular(5),
+                  gradient: LinearGradient(
+                    colors: [Palette.spent.withValues(alpha: 0.85), Palette.spent],
+                  ),
+                  boxShadow: [BoxShadow(color: Palette.spent.withValues(alpha: 0.35), blurRadius: 6)],
                 ),
               ),
             ],
@@ -744,18 +758,42 @@ class _WindowBar extends StatelessWidget {
 }
 
 class _MiniStat extends StatelessWidget {
-  const _MiniStat({required this.label, required this.value});
+  const _MiniStat({required this.label, required this.value, this.dot});
   final String label;
   final String value;
 
+  /// The colour this stat has in the bar above.
+  final Color? dot;
+
+  // The right gap keeps neighbouring labels ("REMAINING", "IN LINE") apart.
   @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: T.overline.copyWith(fontSize: 9.5, letterSpacing: 1.1)),
-          const SizedBox(height: 4),
-          RollingText(value, style: T.number.copyWith(fontSize: 19)),
-        ],
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(right: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (dot != null) ...[
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: dot),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Text(label, style: T.overline.copyWith(fontSize: 9.5, letterSpacing: 1.1)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            RollingText(value, style: T.number.copyWith(fontSize: 19)),
+          ],
+        ),
       );
 }
 
@@ -800,7 +838,7 @@ class SwapRequestCard extends StatelessWidget {
                   ],
                 ),
               ),
-              const Icon(CupertinoIcons.arrow_2_squarepath, color: Palette.mint, size: 22)
+              Icon(CupertinoIcons.arrow_2_squarepath, color: Palette.mint, size: 22)
                   .animate(onPlay: (c) => c.repeat())
                   .rotate(begin: 0, end: 0.5, duration: 900.ms, curve: Curves.easeInOutBack)
                   .then(delay: 1500.ms),
@@ -984,7 +1022,7 @@ class _PositionBubble extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          gradient: highlight ? const LinearGradient(colors: [Palette.mint, Palette.sage]) : null,
+          gradient: highlight ? LinearGradient(colors: [Palette.mint, Palette.sage]) : null,
           color: highlight ? null : Palette.mint.withValues(alpha: 0.07),
           border: Border.all(color: Palette.mint.withValues(alpha: highlight ? 0 : 0.14)),
           boxShadow: highlight ? [BoxShadow(color: Palette.sage.withValues(alpha: 0.5), blurRadius: 12)] : null,
@@ -1041,7 +1079,8 @@ class EmptyQueueHint extends StatelessWidget {
 // Completed
 
 /// Meetings finished in this room, newest first. The newest one can arrive
-/// with a flourish (it's where a swiped-away meeting lands).
+/// with a flourish (it's where a swiped-away meeting lands). Tapping the
+/// header folds the list away, leaving the count and average.
 class CompletedCard extends StatelessWidget {
   const CompletedCard({
     super.key,
@@ -1050,7 +1089,13 @@ class CompletedCard extends StatelessWidget {
     required this.anchorKey,
     this.landingId,
     this.onTapEntry,
+    this.collapsed = false,
+    this.onToggle,
   });
+
+  /// Only the header is showing.
+  final bool collapsed;
+  final VoidCallback? onToggle;
 
   final RoomState st;
   final RoomSession session;
@@ -1074,40 +1119,81 @@ class CompletedCard extends StatelessWidget {
         : Duration(seconds: done.map((e) => e.actual!.inSeconds).reduce((a, b) => a + b) ~/ done.length);
     return Glass(
       radius: 30,
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Text('Completed', style: T.headline.copyWith(fontSize: 18)),
-              const SizedBox(width: 8),
-              if (done.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Palette.mint.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Text('${done.length}', style: T.caption.copyWith(color: Palette.mint, fontWeight: FontWeight.w700)),
-                ),
-              const Spacer(),
-              if (done.isNotEmpty) Text('avg ${fmtElapsed(avg)}', style: T.caption),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(key: anchorKey, height: 0, width: double.infinity),
-          if (done.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                session.isHost
-                    ? 'Swipe a meeting right to complete it — it’ll land here.'
-                    : 'Finished meetings show up here.',
-                style: T.caption,
+          Pressable(
+            onTap: onToggle,
+            pressedScale: 0.98,
+            child: Container(
+              // Hit target for the whole header, not just its text.
+              color: const Color(0x00000000),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Row(
+                children: [
+                  Text('Completed', style: T.headline.copyWith(fontSize: 18)),
+                  const SizedBox(width: 8),
+                  if (done.isNotEmpty)
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 400),
+                      transitionBuilder: (child, a) => ScaleTransition(
+                        scale: CurvedAnimation(parent: a, curve: Curves.elasticOut),
+                        child: child,
+                      ),
+                      child: Container(
+                        key: ValueKey(done.length),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Palette.mint.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Text('${done.length}',
+                            style: T.caption.copyWith(color: Palette.mint, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  const Spacer(),
+                  if (done.isNotEmpty) Text('avg ${fmtElapsed(avg)}', style: T.caption),
+                  if (onToggle != null) ...[
+                    const SizedBox(width: 10),
+                    AnimatedRotation(
+                      turns: collapsed ? 0 : 0.25,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOutCubic,
+                      child: Icon(CupertinoIcons.chevron_right, size: 16, color: Palette.sage),
+                    ),
+                  ],
+                ],
               ),
             ),
-          for (final e in done.take(8)) _row(context, e),
+          ),
+          SizedBox(key: anchorKey, height: 0, width: double.infinity),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 380),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: collapsed
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (done.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              session.isHost
+                                  ? 'Swipe a meeting right to complete it — it’ll land here.'
+                                  : 'Finished meetings show up here.',
+                              style: T.caption,
+                            ),
+                          ),
+                        for (final e in done.take(8)) _row(context, e),
+                      ],
+                    ),
+                  ),
+          ),
         ],
       ),
     );
@@ -1136,7 +1222,7 @@ class CompletedCard extends StatelessWidget {
                   if (e.next.isNotEmpty)
                     Row(
                       children: [
-                        const Icon(CupertinoIcons.calendar, size: 12, color: Palette.mint),
+                        Icon(CupertinoIcons.calendar, size: 12, color: Palette.mint),
                         const SizedBox(width: 4),
                         Flexible(
                           child: Text('Next: ${e.next}',
@@ -1228,7 +1314,7 @@ class _RatioBar extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(3),
                 gradient: LinearGradient(
-                  colors: ratio > 1 ? const [Palette.sage, Palette.mint] : const [Palette.pine, Palette.sage],
+                  colors: [Palette.spent.withValues(alpha: ratio > 1 ? 0.8 : 0.55), Palette.spent],
                 ),
               ),
             ),
@@ -1318,7 +1404,7 @@ class RoomDock extends StatelessWidget {
           return _DockStatus(
             icon: CupertinoIcons.person_2_fill,
             title: '${st.waiting.length} in line',
-            subtitle: left < 1 ? 'Queue is full · until $until' : '${fmtMinutes(left)} still open · until $until',
+            subtitle: left < 1 ? 'Queue is full · until $until' : '${fmtMinutes(left)} remaining · until $until',
           );
         },
       );
@@ -1368,7 +1454,7 @@ class RoomDock extends StatelessWidget {
               );
             }
             return PrimaryButton(
-              label: 'Join the queue · ${fmtMinutes(left)} open',
+              label: 'Join queue · ${fmtMinutes(left)} remaining',
               icon: CupertinoIcons.add,
               onTap: onJoin,
             );
@@ -1432,7 +1518,7 @@ class _DockStatus extends StatelessWidget {
             Container(
               width: 42,
               height: 42,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: LinearGradient(colors: [Palette.sage, Palette.mint]),
               ),

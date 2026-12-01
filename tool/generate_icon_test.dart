@@ -17,10 +17,10 @@ Future<void> _render(String path, {required bool background, double scale = 1}) 
     canvas.drawRect(
       full,
       Paint()
-        ..shader = const LinearGradient(
+        ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Palette.deep, Palette.ink],
+          colors: [DarkPalette.deep, DarkPalette.ink],
         ).createShader(full),
     );
     // Soft pine glow behind the stack.
@@ -29,8 +29,8 @@ Future<void> _render(String path, {required bool background, double scale = 1}) 
       size * 0.5,
       Paint()
         ..shader = RadialGradient(colors: [
-          Palette.pine.withValues(alpha: 0.75),
-          Palette.pine.withValues(alpha: 0),
+          DarkPalette.pine.withValues(alpha: 0.75),
+          DarkPalette.pine.withValues(alpha: 0),
         ]).createShader(Rect.fromCircle(center: const Offset(size / 2, size * 0.56), radius: size * 0.5)),
     );
   }
@@ -40,7 +40,7 @@ Future<void> _render(String path, {required bool background, double scale = 1}) 
   canvas.scale(scale);
   canvas.translate(-size / 2, -size / 2);
 
-  const colors = [Palette.ink, Palette.deep, Palette.forest, Palette.pine, Palette.sage, Palette.mint];
+  const colors = [DarkPalette.ink, DarkPalette.deep, DarkPalette.forest, DarkPalette.pine, DarkPalette.sage, DarkPalette.mint];
   const pillW = 600.0, pillH = 250.0, step = 78.0;
   const total = pillH + step * 5;
   const top0 = (size - total) / 2;
@@ -72,7 +72,7 @@ Future<void> _render(String path, {required bool background, double scale = 1}) 
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3
-        ..color = Palette.mint.withValues(alpha: i == 0 ? 0.22 : 0.12),
+        ..color = DarkPalette.mint.withValues(alpha: i == 0 ? 0.22 : 0.12),
     );
   }
   canvas.restore();

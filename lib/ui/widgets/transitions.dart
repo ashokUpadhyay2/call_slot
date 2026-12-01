@@ -194,7 +194,7 @@ class _GlassSheetRoute<R> extends PopupRoute<R> {
                 // translucent glass over this frosted page.
                 return BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 20 * v, sigmaY: 20 * v),
-                  child: ColoredBox(color: Palette.ink.withValues(alpha: 0.42 * v)),
+                  child: ColoredBox(color: Palette.scrim(0.42 * v)),
                 );
               },
             ),
@@ -286,7 +286,7 @@ class _SheetSurface extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: br,
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 40, offset: const Offset(0, 20))],
+        boxShadow: [BoxShadow(color: Palette.shadow(0.35), blurRadius: 40, offset: const Offset(0, 20))],
       ),
       // No backdrop blur of its own: the route's barrier already frosts and
       // dims the page, so this translucent fill shows it through for free. A
@@ -304,9 +304,9 @@ class _SheetSurface extends StatelessWidget {
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   colors: [
-                    Palette.forest.withValues(alpha: 0.62),
-                    Palette.deep.withValues(alpha: 0.70),
-                    Palette.ink.withValues(alpha: 0.80),
+                    Palette.forest.withValues(alpha: Palette.isLight ? 0.80 : 0.62),
+                    Palette.deep.withValues(alpha: Palette.isLight ? 0.86 : 0.70),
+                    Palette.ink.withValues(alpha: Palette.isLight ? 0.92 : 0.80),
                   ],
                 ),
               ),

@@ -14,7 +14,9 @@ import 'package:call_slot/net/client_session.dart';
 import 'package:call_slot/net/host_session.dart';
 import 'package:call_slot/net/net_utils.dart';
 import 'package:call_slot/net/room_session.dart';
+import 'package:call_slot/theme/app_theme.dart';
 import 'package:call_slot/ui/screens/room_widgets.dart';
+import 'package:call_slot/ui/widgets/avatar.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -56,6 +58,25 @@ void main() {
     await pumpUntilFound(t, find.text('Create a room'), timeout: const Duration(seconds: 20));
     await pumpFor(t, const Duration(milliseconds: 2000));
     await capture(t, 'admin_03_home');
+
+    // Appearance: the phone's setting by default, or always light or dark.
+    await t.tap(find.byType(Avatar).first);
+    await pumpFor(t, const Duration(milliseconds: 1000));
+    expect(controllerOf(t).appearance, Appearance.system);
+    await t.ensureVisible(find.text('Light'));
+    await t.tap(find.text('Light'));
+    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(Palette.isLight, isTrue);
+    await capture(t, 'admin_03b_appearance_light');
+    await t.tap(find.text('Dark'));
+    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(Palette.isLight, isFalse);
+    await capture(t, 'admin_03c_appearance_dark');
+    await t.tap(find.text('System'));
+    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(controllerOf(t).appearance, Appearance.system);
+    await t.tapAt(const Offset(30, 120)); // close the sheet
+    await pumpFor(t, const Duration(milliseconds: 900));
 
     // Create a room: available from now for one hour.
     await t.tap(find.text('Create a room'));
@@ -151,6 +172,13 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 800));
     await capture(t, 'admin_12_completed');
 
+    // The completed list folds away to its header, and back.
+    await t.tap(find.text('Completed'));
+    await pumpFor(t, const Duration(milliseconds: 800));
+    await capture(t, 'admin_12b_completed_folded');
+    await t.tap(find.text('Completed'));
+    await pumpFor(t, const Duration(milliseconds: 800));
+
     // History, listed against guest names (the button is in the header).
     for (var i = 0; i < 3; i++) {
       await t.drag(find.byType(Scrollable).first, const Offset(0, 900));
@@ -159,8 +187,9 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 600));
     await t.tap(find.byIcon(CupertinoIcons.clock).first);
     await pumpFor(t, const Duration(milliseconds: 1500));
-    await t.tap(find.text('Ana Lopez'));
-    await pumpFor(t, const Duration(milliseconds: 1000));
+    // A timeline by day; one guest so far, so no person filter yet.
+    expect(find.text('Ana Lopez'), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
     await capture(t, 'admin_13_history');
 
     for (final b in bots) {
@@ -178,6 +207,18 @@ void main() {
     await pumpUntilFound(t, find.text('Your rooms'), timeout: const Duration(seconds: 10));
     await pumpFor(t, const Duration(milliseconds: 1200));
     await capture(t, 'admin_14_your_rooms');
+
+    // Room history on the home screen; a room opens its own timeline.
+    await t.scrollUntilVisible(find.text('Room history'), 300, scrollable: find.byType(Scrollable).first);
+    await pumpFor(t, const Duration(milliseconds: 800));
+    await capture(t, 'admin_14b_room_history');
+    await t.tap(find.text('1:1s with Priya').last);
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    await capture(t, 'admin_14c_room_timeline');
+    await t.tap(find.byIcon(CupertinoIcons.chevron_back).first);
+    await pumpFor(t, const Duration(milliseconds: 900));
+    await t.scrollUntilVisible(find.text('Open'), -300, scrollable: find.byType(Scrollable).first);
+    await pumpFor(t, const Duration(milliseconds: 900));
 
     await t.tap(find.text('Open'));
     await pumpFor(t, const Duration(milliseconds: 1200));

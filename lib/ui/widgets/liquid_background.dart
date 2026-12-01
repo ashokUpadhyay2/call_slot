@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -156,12 +157,21 @@ class _Drop {
   late final int cycles;
 }
 
-const _orbs = [
-  _Orb(Palette.pine, 0.70, 0.62, 1, 2, 0.0, 1.3, 0.42, 0.30),
-  _Orb(Palette.sage, 0.22, 0.48, 2, 1, 2.1, 0.4, 0.38, 0.36),
-  _Orb(Palette.forest, 0.85, 0.70, 1, 1, 4.0, 2.6, 0.30, 0.40),
-  _Orb(Palette.pine, 0.55, 0.40, 3, 2, 1.2, 5.1, 0.46, 0.28),
-  _Orb(Palette.mint, 0.07, 0.36, 2, 3, 3.3, 0.9, 0.35, 0.42),
+const _darkOrbs = [
+  _Orb(DarkPalette.pine, 0.70, 0.62, 1, 2, 0.0, 1.3, 0.42, 0.30),
+  _Orb(DarkPalette.sage, 0.22, 0.48, 2, 1, 2.1, 0.4, 0.38, 0.36),
+  _Orb(DarkPalette.forest, 0.85, 0.70, 1, 1, 4.0, 2.6, 0.30, 0.40),
+  _Orb(DarkPalette.pine, 0.55, 0.40, 3, 2, 1.2, 5.1, 0.46, 0.28),
+  _Orb(DarkPalette.mint, 0.07, 0.36, 2, 3, 3.3, 0.9, 0.35, 0.42),
+];
+
+// Same motion in light mode: soft greens and a white glow on pale paper.
+const _lightOrbs = [
+  _Orb(Color(0xFFB4DBC0), 0.70, 0.62, 1, 2, 0.0, 1.3, 0.42, 0.30),
+  _Orb(Color(0xFF8EB69B), 0.26, 0.48, 2, 1, 2.1, 0.4, 0.38, 0.36),
+  _Orb(Color(0xFFD2ECD8), 0.90, 0.70, 1, 1, 4.0, 2.6, 0.30, 0.40),
+  _Orb(Color(0xFFA2D1B0), 0.45, 0.40, 3, 2, 1.2, 5.1, 0.46, 0.28),
+  _Orb(Color(0xFFFFFFFF), 0.65, 0.36, 2, 3, 3.3, 0.9, 0.35, 0.42),
 ];
 final _drops = List.generate(16, _Drop.new);
 
@@ -180,7 +190,7 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
   canvas.drawRect(
     area,
     Paint()
-      ..shader = const LinearGradient(
+      ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [Palette.ink, Palette.deep, Palette.ink],
@@ -190,7 +200,8 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
 
   final s = screen.longestSide;
   final vivid = frost > 0 ? 1.18 : 1.0;
-  for (final o in _orbs) {
+  final light = Palette.isLight;
+  for (final o in light ? _lightOrbs : _darkOrbs) {
     final c = Offset(
       screen.width * (0.5 + o.ax * sin(t * o.fx + o.px)),
       screen.height * (0.5 + o.ay * cos(t * o.fy + o.py)),
@@ -211,7 +222,9 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
     );
   }
 
-  // Rising glass droplets.
+  // Rising glass droplets: mint glints on dark, white beads on light.
+  final glint = light ? Colors.white : Palette.mint;
+  final rim = light ? Palette.sage.withValues(alpha: 0.6) : Palette.mint;
   for (final d in _drops) {
     final p = (v * d.cycles + d.phase) % 1.0;
     final c = Offset(
@@ -229,8 +242,8 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
         glow.width / 2,
         Paint()
           ..shader = RadialGradient(colors: [
-            Palette.mint.withValues(alpha: 0.55 * fade * k),
-            Palette.mint.withValues(alpha: 0),
+            glint.withValues(alpha: 0.55 * fade * k),
+            glint.withValues(alpha: 0),
           ]).createShader(glow),
       );
       continue;
@@ -244,8 +257,8 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
         ..shader = RadialGradient(
           center: const Alignment(-0.45, -0.45),
           colors: [
-            Palette.mint.withValues(alpha: 0.38 * fade),
-            Palette.mint.withValues(alpha: 0.04 * fade),
+            glint.withValues(alpha: (light ? 0.75 : 0.38) * fade),
+            glint.withValues(alpha: (light ? 0.15 : 0.04) * fade),
           ],
         ).createShader(rr),
     );
@@ -255,7 +268,7 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.7
-        ..color = Palette.mint.withValues(alpha: 0.22 * fade),
+        ..color = rim.withValues(alpha: 0.22 * fade),
     );
   }
 
@@ -265,7 +278,7 @@ void paintLiquidBackdrop(Canvas canvas, Size screen, double v, {double frost = 0
     Paint()
       ..shader = RadialGradient(
         radius: 1.1,
-        colors: [const Color(0x00000000), Palette.ink.withValues(alpha: 0.65)],
+        colors: [const Color(0x00000000), (light ? Palette.deep : Palette.ink).withValues(alpha: light ? 0.55 : 0.65)],
         stops: const [0.55, 1],
       ).createShader(rect),
   );

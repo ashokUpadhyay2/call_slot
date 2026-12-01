@@ -40,20 +40,23 @@ class _TickBuilderState extends State<TickBuilder> {
 
 /// A small status dot (still, not pulsing).
 class LiveDot extends StatelessWidget {
-  const LiveDot({super.key, this.size = 8, this.color = Palette.mint});
+  const LiveDot({super.key, this.size = 8, this.color});
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color,
-          boxShadow: [BoxShadow(color: color.withValues(alpha: 0.5), blurRadius: size * 0.8)],
-        ),
-      );
+  Widget build(BuildContext context) {
+    final c = color ?? Palette.mint;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: c,
+        boxShadow: [BoxShadow(color: c.withValues(alpha: 0.5), blurRadius: size * 0.8)],
+      ),
+    );
+  }
 }
 
 /// A room's mark: a calm disc with a people glyph.
@@ -68,7 +71,7 @@ class RoomBadge extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          gradient: const LinearGradient(
+          gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [Palette.pine, Palette.forest],
@@ -166,7 +169,7 @@ class GlassField extends StatelessWidget {
       enableSuggestions: !obscure,
       autocorrect: !obscure,
       autofillHints: autofillHints,
-      keyboardAppearance: Brightness.dark,
+      keyboardAppearance: Palette.brightness,
       style: T.headline.copyWith(fontWeight: FontWeight.w500),
       cursorColor: Palette.mint,
       decoration: InputDecoration(
@@ -200,7 +203,7 @@ class _PaletteLogoState extends State<PaletteLogo> with SingleTickerProviderStat
   late final AnimationController _bob =
       AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
 
-  static const _colors = [Palette.ink, Palette.deep, Palette.forest, Palette.pine, Palette.sage, Palette.mint];
+  static List<Color> get _colors => [Palette.ink, Palette.deep, Palette.forest, Palette.pine, Palette.sage, Palette.mint];
 
   @override
   void dispose() {
@@ -250,7 +253,7 @@ class _PaletteLogoState extends State<PaletteLogo> with SingleTickerProviderStat
         border: Border.all(color: Palette.mint.withValues(alpha: i == 0 ? 0.18 : 0.10)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: Palette.shadow(0.5),
             blurRadius: 18,
             offset: const Offset(0, -6),
           ),

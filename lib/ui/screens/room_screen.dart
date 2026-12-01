@@ -99,7 +99,10 @@ class _RoomScreenState extends State<RoomScreen> {
     final anchor = _rectOf(_completedAnchor);
     if (!mounted || overlay == null || anchor == null) return;
     final screen = MediaQuery.sizeOf(context);
-    var to = Rect.fromLTWH(anchor.left, anchor.top, anchor.width, CompletedCard.rowHeight);
+    // Folded away: land on the header instead of the (hidden) first row.
+    var to = AppScope.read(context).completedCollapsed
+        ? Rect.fromLTWH(anchor.left, anchor.top - 48, anchor.width, 48)
+        : Rect.fromLTWH(anchor.left, anchor.top, anchor.width, CompletedCard.rowHeight);
     // Below the fold: sail off the bottom edge toward it.
     if (to.top > screen.height - 40) {
       to = Rect.fromCenter(center: Offset(to.center.dx, screen.height + 60), width: to.width, height: to.height);
@@ -323,13 +326,18 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _availabilityCard(RoomState st) =>
       AvailabilityCard(st: st, session: s, onEdit: s.isHost ? _availability : null);
 
-  Widget _completed(RoomState st) => CompletedCard(
-        st: st,
-        session: s,
-        anchorKey: _completedAnchor,
-        landingId: _landingId,
-        onTapEntry: s.isHost ? (e) => _planNext(e.id) : null,
-      );
+  Widget _completed(RoomState st) {
+    final app = AppScope.of(context);
+    return CompletedCard(
+      st: st,
+      session: s,
+      anchorKey: _completedAnchor,
+      landingId: _landingId,
+      onTapEntry: s.isHost ? (e) => _planNext(e.id) : null,
+      collapsed: app.completedCollapsed,
+      onToggle: app.toggleCompletedCollapsed,
+    );
+  }
 
   /// Swap requests waiting on my answer. On phones they sit right under the
   /// header ([leading]) so they're seen without scrolling past the dock.
@@ -395,7 +403,7 @@ class _RoomScreenState extends State<RoomScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Icon(CupertinoIcons.arrow_2_squarepath, size: 13, color: Palette.sage),
+                    Icon(CupertinoIcons.arrow_2_squarepath, size: 13, color: Palette.sage),
                     const SizedBox(width: 6),
                     Text('Tap someone to ask them to swap slots', style: T.caption.copyWith(fontSize: 12)),
                   ],
@@ -573,7 +581,7 @@ class _ConnectingView extends StatelessWidget {
                   width: 100,
                   height: 100,
                   highlight: !failed,
-                  child: const Center(child: Icon(CupertinoIcons.person_2_fill, size: 40, color: Palette.mint)),
+                  child: Center(child: Icon(CupertinoIcons.person_2_fill, size: 40, color: Palette.mint)),
                 ),
               ),
               const SizedBox(height: 10),
@@ -624,7 +632,7 @@ class _EndedOverlay extends StatelessWidget {
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
           child: ColoredBox(
-            color: Palette.ink.withValues(alpha: 0.55),
+            color: Palette.scrim(0.55),
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),

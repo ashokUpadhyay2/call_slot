@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 import 'app.dart';
 import 'app_controller.dart';
+import 'theme/app_theme.dart';
 import 'ui/widgets/glass.dart';
 
 Future<void> main() async {
@@ -11,13 +14,6 @@ Future<void> main() async {
   Animate.restartOnHotReload = true;
 
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    statusBarBrightness: Brightness.dark,
-    systemNavigationBarColor: Colors.transparent,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
 
   // Phones stay portrait; tablets rotate freely.
   final view = WidgetsBinding.instance.platformDispatcher.views.first;
@@ -28,5 +24,11 @@ Future<void> main() async {
 
   final controller = AppController();
   await Future.wait([controller.init(), LiquidGlassShader.load()]);
+  // Light or dark as chosen (the phone's setting by default); the app keeps
+  // it in step from here on.
+  Palette.brightness = controller.appearance.resolve(WidgetsBinding.instance.platformDispatcher.platformBrightness);
+  SystemChrome.setSystemUIOverlayStyle(systemBarsStyle());
+  unawaited(controller.loadSounds());
+  unawaited(controller.loadNotifications());
   runApp(CallSlotApp(controller: controller));
 }

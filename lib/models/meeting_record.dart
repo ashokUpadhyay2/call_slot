@@ -39,15 +39,17 @@ class MeetingRecord {
   /// Grouping key: history is shown against guest names.
   String get nameKey => guestName.trim().toLowerCase();
 
-  factory MeetingRecord.fromEntry(QueueEntry e, RoomState room) => MeetingRecord(
+  /// [clockOffset] (host minus local) turns the host's times into this
+  /// device's, for a guest keeping its own copy.
+  factory MeetingRecord.fromEntry(QueueEntry e, RoomState room, {Duration clockOffset = Duration.zero}) => MeetingRecord(
         id: e.id,
         guestId: e.member.id,
         guestName: e.member.name,
         roomName: room.name,
         meetingWith: room.meetingWith.trim().isEmpty ? room.host.name : room.meetingWith,
         minutes: e.minutes,
-        startedAt: e.startedAt!,
-        endedAt: e.endedAt!,
+        startedAt: e.startedAt!.subtract(clockOffset),
+        endedAt: e.endedAt!.subtract(clockOffset),
         note: e.note,
         next: e.next,
       );

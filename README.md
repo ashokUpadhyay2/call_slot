@@ -16,7 +16,7 @@ No chat, no calls, no cloud. Guests need no account; admins sign in. Rooms only 
 | Swap slots with another guest (both agree) | ✓ | |
 | Start a meeting / swipe it to complete | | ✓ |
 | Plan a tentative next meeting | | ✓ |
-| See meeting history by guest name | ✓ (this room's admin) | ✓ (everything on the device) |
+| See meeting history (by time; filter by person or room) | ✓ (this room's admin, and their own meetings) | ✓ (everything on the device) |
 
 **Admin login** currently uses one fixed set of credentials built into the
 app (temporary, until a proper scheme is decided):
@@ -86,15 +86,20 @@ lock for a trusted office, not real security.
    and an optional topic. Only what still fits in the admin's available time
    is offered; when it's full, the queue closes.
 3. Guests can trade places: tap someone in line → **Ask to swap slots**. The
-   other guest gets a card to accept or decline.
+   other guest gets a prompt to accept or decline right away, on whatever
+   screen they're on (it also stays as a card in the room until answered).
 4. The admin taps **Start meeting**. That guest gets a full-screen
    **"You're up!"** with haptics. There's no meeting timer — just who's in.
 5. When it's done, the admin **swipes the guest's card right**. It flies into
    **Completed** on every device, the next guest is told they're next, and the
    admin is offered **Next meeting with …?** ("Tomorrow evening · Tue 1 Dec",
    "Next week · w/c Mon 7 Dec", or anything typed). The guest sees it too.
-6. Anyone can open **Meeting history** (clock button) to see past meetings
-   listed against guest names, with the planned next meeting.
+6. Anyone can open **Meeting history** (clock button): a timeline of past
+   meetings grouped by day, newest first, that can be narrowed to one person
+   or one room, with the planned next meeting. The home screen's **Room
+   history** lists the rooms you've had meetings in; tap one for its timeline.
+   Guests' own meetings are kept on their device too, so they have a history
+   without signing in.
 
 ## Project layout
 
@@ -108,7 +113,10 @@ lib/
   net/           host_session, client_session, discovery, net_utils
   app_controller.dart   roles + admin login, meeting log, current session,
                         turn detection
-  theme/         palette (#051F20 → #DAF1DE) + type ramp
+  theme/         palette (#051F20 → #DAF1DE, turned around for light mode)
+                 + type ramp
+  core/sounds    chimes for joining a queue and meetings starting/ending
+  core/notifications  system notifications while the app is in the background
   ui/widgets/    glass (clear, refracting), liquid background, liquid orb,
                  swipe-to-complete,
                  flight (card flying into "Completed"), island toasts,
@@ -141,6 +149,24 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
 
 ## Things to know for office use
 
+- **Light and dark.** By default the app follows the phone's appearance and
+  switches live with it; **Appearance** in the profile sheet (tap your avatar)
+  can also pin it to Light or Dark, remembered on the device. Colours are roles, not hues: `Palette.ink` is the background end of
+  the ramp and `Palette.mint` the foreground end in either mode, read when
+  widgets build and paint (so they aren't `const`).
+- **Sounds.** Short chimes (`assets/sounds`, synthesized) play when you join
+  a queue (and, for the admin, when anyone does) and when your meeting starts
+  or ends. They follow the ring/silent switch and can be turned off under
+  your profile.
+- **Notifications.** There is no server, so notifications come from the app
+  itself while it's in the background: your turn, swap requests, your
+  meeting ending or its next one being planned, and (for the admin) people
+  joining or leaving the queue. iOS suspends apps shortly after they leave the
+  screen, after which nothing can arrive; to cover that, a guest waiting in
+  line gets one reminder scheduled for about three minutes before their turn.
+  Delivery while the app is fully closed would need a push server (APNs/FCM)
+  or Apple's Local Push Connectivity entitlement.
+
 - **Keep the admin's app open.** iOS suspends background apps, so the room
   pauses while the admin's app is in the background (guests see
   "reconnecting" and recover automatically). The screen is kept awake while
@@ -161,3 +187,6 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
   admin's device turns away older apps with an "Update Call Slot" message.
 - `wakelock_plus` is pinned to 1.5.x because 1.6+ requires a newer Flutter SDK
   than 3.38.
+- `flutter_local_notifications` is pinned to 22.0.1: 22.1+ needs the Swift
+  Package Manager `FlutterFramework` package that only newer Flutter SDKs
+  generate, so iOS builds fail on 3.38.

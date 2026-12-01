@@ -144,7 +144,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 padding: const EdgeInsets.fromLTRB(8, 12, 8, 2),
                                 child: Row(
                                   children: [
-                                    const Icon(CupertinoIcons.exclamationmark_circle_fill, size: 16, color: Palette.mint),
+                                    Icon(CupertinoIcons.exclamationmark_circle_fill, size: 16, color: Palette.mint),
                                     const SizedBox(width: 8),
                                     Expanded(child: Text(_error!, style: T.callout)),
                                   ],
@@ -162,7 +162,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(CupertinoIcons.lock_fill, size: 13, color: Palette.sage),
+                          Icon(CupertinoIcons.lock_fill, size: 13, color: Palette.sage),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text('Rooms are only visible to people on your Wi-Fi.',
@@ -192,7 +192,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Widget _guestForm() => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('WHAT SHOULD WE CALL YOU?', style: T.overline),
+          Text('WHAT SHOULD WE CALL YOU?', style: T.overline),
           const SizedBox(height: 10),
           GlassField(
             controller: _name,
@@ -213,7 +213,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('ADMIN LOGIN', style: T.overline),
+            Text('ADMIN LOGIN', style: T.overline),
             const SizedBox(height: 10),
             GlassField(
               controller: _name,

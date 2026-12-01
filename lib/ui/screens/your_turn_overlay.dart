@@ -51,7 +51,7 @@ class _YourTurnRoute extends PopupRoute<void> {
               final v = animation.value;
               return BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 26 * v, sigmaY: 26 * v),
-                child: ColoredBox(color: Palette.ink.withValues(alpha: 0.62 * v)),
+                child: ColoredBox(color: Palette.scrim(0.62 * v)),
               );
             },
           ),

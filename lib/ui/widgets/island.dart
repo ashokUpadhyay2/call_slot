@@ -139,7 +139,7 @@ class _IslandViewState extends State<_IslandView> with SingleTickerProviderState
                     decoration: BoxDecoration(
                       color: Colors.black,
                       borderRadius: BorderRadius.circular(h / 2),
-                      border: Border.all(color: Palette.mint.withValues(alpha: 0.10 * expand.clamp(0, 1))),
+                      border: Border.all(color: DarkPalette.mint.withValues(alpha: 0.10 * expand.clamp(0, 1))),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.4 * expand.clamp(0, 1)),
@@ -164,11 +164,11 @@ class _IslandViewState extends State<_IslandView> with SingleTickerProviderState
                                 width: 44,
                                 height: 44,
                                 alignment: Alignment.center,
-                                decoration: const BoxDecoration(
+                                decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  gradient: LinearGradient(colors: [Palette.pine, Palette.sage]),
+                                  gradient: LinearGradient(colors: [DarkPalette.pine, DarkPalette.sage]),
                                 ),
-                                child: Icon(msg.icon ?? CupertinoIcons.bell_fill, color: Palette.mint, size: 20),
+                                child: Icon(msg.icon ?? CupertinoIcons.bell_fill, color: DarkPalette.mint, size: 20),
                               ),
                               const SizedBox(width: 12),
                               Expanded(
@@ -179,10 +179,10 @@ class _IslandViewState extends State<_IslandView> with SingleTickerProviderState
                                     Text(msg.title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: T.callout.copyWith(fontWeight: FontWeight.w600, fontSize: 15)),
+                                        style: T.callout.copyWith(fontWeight: FontWeight.w600, fontSize: 15, color: DarkPalette.mint)),
                                     if (msg.subtitle != null)
                                       Text(msg.subtitle!,
-                                          maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption),
+                                          maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: DarkPalette.sage)),
                                   ],
                                 ),
                               ),
@@ -228,8 +228,8 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
           height: 8,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: Palette.mint,
-            boxShadow: [BoxShadow(color: Palette.mint.withValues(alpha: 0.7), blurRadius: 8)],
+            color: DarkPalette.mint,
+            boxShadow: [BoxShadow(color: DarkPalette.mint.withValues(alpha: 0.7), blurRadius: 8)],
           ),
         ),
       );

@@ -8,6 +8,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../../app.dart';
 import '../../app_controller.dart';
 import '../../core/format.dart';
+import '../../models/meeting_record.dart';
 import '../../models/member.dart';
 import '../../models/room_state.dart';
 import '../../models/saved_room.dart';
@@ -164,7 +165,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _history() => Navigator.of(context).push(LiquidPageRoute(builder: (_) => const HistoryScreen()));
+  void _history([String? room]) =>
+      Navigator.of(context).push(LiquidPageRoute(builder: (_) => HistoryScreen(room: room)));
 
   Future<void> _forget(SavedRoom room) async {
     final ok = await confirmGlass(
@@ -358,6 +360,28 @@ class _HomeScreenState extends State<HomeScreen> {
                   );
                 },
               ),
+              ListenableBuilder(
+                listenable: app.localHistory,
+                builder: (context, _) {
+                  final records = app.localHistory.records;
+                  if (records.isEmpty) return const SliverToBoxAdapter();
+                  return SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 34, hPad, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 940),
+                          child: _RoomHistory(
+                            records: records,
+                            ownMeetings: !app.isAdmin,
+                            onOpen: _history,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
               SliverToBoxAdapter(
                 child: SizedBox(height: 150 + mq.padding.bottom),
               ),
@@ -411,7 +435,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 : Row(
                                     children: [
                                       const SizedBox(width: 14),
-                                      const Icon(
+                                      Icon(
                                         CupertinoIcons.hand_point_right_fill,
                                         size: 20,
                                         color: Palette.sage,
@@ -423,10 +447,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                           style: T.callout,
                                         ),
                                       ),
-                                      GlassButton(
-                                        label: 'By address',
+                                      GlassIconButton(
+                                        icon: CupertinoIcons.clock,
+                                        size: 58,
+                                        onTap: _history,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      GlassIconButton(
                                         icon: CupertinoIcons.link,
-                                        height: 58,
+                                        size: 58,
                                         onTap: _joinByAddress,
                                       ),
                                     ],
@@ -562,7 +591,7 @@ class _EmptyNearby extends StatelessWidget {
                     width: 92,
                     height: 92,
                     highlight: true,
-                    child: const Icon(
+                    child: Icon(
                       CupertinoIcons.wifi,
                       size: 38,
                       color: Palette.mint,
@@ -677,7 +706,7 @@ class _RoomCard extends StatelessWidget {
                               if (info.minutesLeft != null)
                                 info.full
                                     ? 'queue full'
-                                    : '${fmtMinutes(info.minutesLeft!)} open',
+                                    : '${fmtMinutes(info.minutesLeft!)} remaining',
                             ].join(' · '),
                             style: T.caption,
                           ),
@@ -705,7 +734,7 @@ class _LiveStatus extends StatelessWidget {
     if (!room.reachable) {
       return Row(
         children: [
-          const LiveDot(size: 7, color: Palette.pine),
+          LiveDot(size: 7, color: Palette.pine),
           const SizedBox(width: 8),
           Text('Host unreachable', style: T.caption),
         ],
@@ -714,7 +743,7 @@ class _LiveStatus extends StatelessWidget {
     if (info == null) {
       return Row(
         children: [
-          const CupertinoActivityIndicator(radius: 7, color: Palette.sage),
+          CupertinoActivityIndicator(radius: 7, color: Palette.sage),
           const SizedBox(width: 8),
           Text('Checking…', style: T.caption),
         ],
@@ -844,6 +873,120 @@ class _YourRooms extends StatelessWidget {
   }
 }
 
+/// Rooms this device has had meetings in, most recent first: who met there
+/// and when. Each opens that room's timeline.
+class _RoomHistory extends StatelessWidget {
+  const _RoomHistory({required this.records, required this.ownMeetings, required this.onOpen});
+  final List<MeetingRecord> records;
+
+  /// A guest's own meetings (count who they met, not guests).
+  final bool ownMeetings;
+  final void Function([String? room]) onOpen;
+
+  static const _shown = 4;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final rooms = <String, ({String name, List<MeetingRecord> meetings})>{};
+    for (final r in records) {
+      final name = r.roomName.trim().isEmpty ? 'Untitled room' : r.roomName.trim();
+      (rooms[name.toLowerCase()] ??= (name: name, meetings: [])).meetings.add(r);
+    }
+    final list = rooms.values.toList()
+      ..sort((a, b) => b.meetings.first.endedAt.compareTo(a.meetings.first.endedAt));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 14),
+          child: SectionHeader(
+            title: 'Room history',
+            count: list.length,
+            trailing: Pressable(
+              onTap: onOpen,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('See all', style: T.callout.copyWith(color: Palette.sage, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 4),
+                    Icon(CupertinoIcons.chevron_right, size: 13, color: Palette.sage),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Glass(
+          radius: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          child: Column(
+            children: [
+              for (var i = 0; i < list.length && i < _shown; i++) ...[
+                if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
+                _roomRow(list[i].name, list[i].meetings, now),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ).animate().fadeIn(duration: 350.ms);
+  }
+
+  Widget _roomRow(String name, List<MeetingRecord> meetings, DateTime now) {
+    String who(MeetingRecord r) => (ownMeetings ? r.meetingWith : r.guestName).trim();
+    final people = <String, String>{};
+    for (final r in meetings) {
+      if (who(r).isNotEmpty) people.putIfAbsent(who(r).toLowerCase(), () => who(r));
+    }
+    final latest = meetings.first;
+    final names = people.values.take(3).map((n) => n.split(' ').first).join(', ');
+    final more = people.length > 3 ? ' +${people.length - 3}' : '';
+    return Pressable(
+      onTap: () => onOpen(name),
+      pressedScale: 0.98,
+      child: Container(
+        color: const Color(0x00000000),
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: [
+            AvatarStack(
+              members: [for (final e in people.entries.take(3)) Member(id: e.key, name: e.value)],
+              size: 30,
+              max: 3,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline),
+                  Text(
+                    '${meetings.length} meeting${meetings.length == 1 ? '' : 's'}'
+                    '${names.isEmpty ? '' : ' · ${ownMeetings ? 'with ' : ''}$names$more'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T.caption,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              fmtRelativeDay(latest.endedAt, now),
+              style: T.caption.copyWith(fontSize: 12),
+            ),
+            const SizedBox(width: 6),
+            Icon(CupertinoIcons.chevron_right, size: 14, color: Palette.sage.withValues(alpha: 0.7)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CurrentRoomCard extends StatelessWidget {
   const _CurrentRoomCard({
     super.key,
@@ -923,7 +1066,7 @@ class _CurrentRoomCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const Icon(
+                        Icon(
                           CupertinoIcons.chevron_right,
                           color: Palette.mint,
                           size: 18,
@@ -967,7 +1110,7 @@ class _ResumeCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         'PICK UP WHERE YOU LEFT OFF',
                         style: T.overline,
                       ),

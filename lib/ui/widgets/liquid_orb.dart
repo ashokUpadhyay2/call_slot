@@ -123,7 +123,7 @@ class _OrbPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = ringW
             ..strokeCap = StrokeCap.round
-            ..shader = const SweepGradient(
+            ..shader = SweepGradient(
               colors: [Palette.pine, Palette.sage, Palette.mint, Palette.pine],
               stops: [0, 0.45, 0.9, 1],
               transform: GradientRotation(-pi / 2),

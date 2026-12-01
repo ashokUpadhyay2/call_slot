@@ -2,6 +2,8 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../../theme/app_theme.dart';
+
 /// Carries a floating copy of [child] from [from] to [to] (global rects)
 /// along a gentle arc, above everything else, then removes it.
 void flyBetween(
@@ -97,7 +99,7 @@ class _FlightState extends State<_Flight> with SingleTickerProviderStateMixin {
         },
         // Overlay entries sit outside the app's text theme.
         child: DefaultTextStyle(
-          style: const TextStyle(decoration: TextDecoration.none, color: Color(0xFFDAF1DE), fontSize: 15),
+          style: TextStyle(decoration: TextDecoration.none, color: Palette.mint, fontSize: 15),
           child: widget.child,
         ),
       );

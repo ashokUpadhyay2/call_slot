@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/admin_auth.dart';
 import 'core/ids.dart';
 import 'core/meeting_log.dart';
+import 'core/notifications.dart';
+import 'core/sounds.dart';
 import 'models/meeting_record.dart';
 import 'models/member.dart';
 import 'models/room_event.dart';
@@ -17,6 +19,7 @@ import 'net/client_session.dart';
 import 'net/discovery.dart';
 import 'net/host_session.dart';
 import 'net/room_session.dart';
+import 'theme/app_theme.dart';
 
 /// Guests just give a name. Admins sign in, create rooms and run meetings.
 enum UserRole { guest, admin }
@@ -32,6 +35,12 @@ class AppController extends ChangeNotifier {
   /// Every meeting this device has run as admin.
   final MeetingLog meetingLog = MeetingLog();
 
+  /// Meetings this device had as a guest, kept so guests have a history too.
+  final MeetingLog myMeetings = MeetingLog();
+
+  /// The history shown from the lobby: meetings I ran, or meetings I had.
+  MeetingLog get localHistory => isAdmin ? meetingLog : myMeetings;
+
   /// Rooms the admin has opened before, most recent first.
   List<SavedRoom> savedRooms = const [];
 
@@ -46,12 +55,18 @@ class AppController extends ChangeNotifier {
 
   final StreamController<RoomEvent> _events = StreamController.broadcast();
   final StreamController<QueueEntry> _turnCalls = StreamController.broadcast();
+  final StreamController<SwapRequest> _swapPrompts = StreamController.broadcast();
 
   /// Toast-worthy events from the current room.
   Stream<RoomEvent> get events => _events.stream;
 
   /// Fires when the admin starts my meeting.
   Stream<QueueEntry> get turnCalls => _turnCalls.stream;
+
+  /// Fires once for each swap request another guest sends me, as soon as it
+  /// shows up in the room (also after reconnecting), wherever I am in the app.
+  Stream<SwapRequest> get swapPrompts => _swapPrompts.stream;
+  final Set<String> _promptedSwaps = {};
 
   StreamSubscription<RoomEvent>? _sessionEvents;
   String? _lastActiveId;
@@ -70,8 +85,52 @@ class AppController extends ChangeNotifier {
   static const _kOldAdminAccount = 'admin_account_v1';
   static const _kHosted = 'hosted_room_v1';
   static const _kLog = 'meeting_log_v1';
+  static const _kMyMeetings = 'my_meetings_v1';
   static const _kSavedRooms = 'saved_rooms_v1';
+  static const _kCompletedCollapsed = 'completed_collapsed';
+  static const _kSounds = 'sounds_on';
+  static const _kAppearance = 'appearance';
   static const _maxSavedRooms = 8;
+
+  /// Chimes for joining a queue and meetings starting or ending. Loaded by
+  /// [loadSounds] at startup.
+  final SoundEffects sounds = SoundEffects();
+
+  bool get soundsOn => _prefs.getBool(_kSounds) ?? true;
+
+  Future<void> setSoundsOn(bool on) async {
+    sounds.enabled = on;
+    await _prefs.setBool(_kSounds, on);
+    notifyListeners();
+  }
+
+  /// System notifications for room events while the app is in the background.
+  final Notifier notifier = Notifier();
+
+  Future<void> loadNotifications() => notifier.init();
+
+  Future<void> loadSounds() async {
+    sounds.enabled = soundsOn;
+    await sounds.init();
+  }
+
+  /// Light, dark, or following the phone (the default).
+  Appearance get appearance =>
+      Appearance.values.asNameMap()[_prefs.getString(_kAppearance)] ?? Appearance.system;
+
+  Future<void> setAppearance(Appearance a) async {
+    if (a == appearance) return;
+    await _prefs.setString(_kAppearance, a.name);
+    notifyListeners();
+  }
+
+  /// The room's "Completed" list is folded away (remembered across rooms).
+  bool get completedCollapsed => _prefs.getBool(_kCompletedCollapsed) ?? false;
+
+  void toggleCompletedCollapsed() {
+    _prefs.setBool(_kCompletedCollapsed, !completedCollapsed);
+    notifyListeners();
+  }
 
   bool get isAdmin => role == UserRole.admin;
   bool get signedIn => profile != null && role != null;
@@ -99,6 +158,16 @@ class AppController extends ChangeNotifier {
       }
     }
     meetingLog.addListener(() => _prefs.setString(_kLog, jsonEncode(meetingLog.toJson())));
+
+    final mine = _prefs.getString(_kMyMeetings);
+    if (mine != null) {
+      try {
+        myMeetings.load(MeetingLog.fromJson(jsonDecode(mine) as List).records);
+      } catch (_) {
+        await _prefs.remove(_kMyMeetings);
+      }
+    }
+    myMeetings.addListener(() => _prefs.setString(_kMyMeetings, jsonEncode(myMeetings.toJson())));
 
     final rooms = _prefs.getString(_kSavedRooms);
     if (rooms != null) {
@@ -276,6 +345,7 @@ class AppController extends ChangeNotifier {
     _lastActiveId = null;
     _seenState = false;
     _lastLinkStatus = null;
+    _promptedSwaps.clear();
     notifyListeners();
     await s.close(end: end);
   }
@@ -329,6 +399,8 @@ class AppController extends ChangeNotifier {
   }
 
   void _attach(RoomSession s) {
+    // Opening or joining a room is when notifications start to matter.
+    unawaited(notifier.requestPermission());
     _session = s;
     s.addListener(_onSessionChanged);
     _sessionEvents = s.events.listen(_events.add);
@@ -365,6 +437,12 @@ class AppController extends ChangeNotifier {
     }
     final st = s?.state;
     if (s == null || st == null) return;
+    if (s is ClientSession) {
+      _recordMine(s, st);
+      for (final r in st.swapsTo(s.selfId)) {
+        if (_promptedSwaps.add(r.id)) _swapPrompts.add(r);
+      }
+    }
     final a = st.active;
     final mineNow = a != null && a.member.id == s.selfId ? a : null;
     // The admin just called me in. Not on the first sync: rejoining a room
@@ -372,6 +450,19 @@ class AppController extends ChangeNotifier {
     if (mineNow != null && _seenState && _lastActiveId != mineNow.id) _turnCalls.add(mineNow);
     _lastActiveId = a?.id;
     _seenState = true;
+  }
+}
+
+extension on AppController {
+  /// Keeps a guest's own finished meetings (and the next meeting the admin
+  /// plans for them later) in [myMeetings], in this device's clock.
+  void _recordMine(ClientSession s, RoomState st) {
+    for (final e in st.history) {
+      if (!e.isDone || e.member.id != s.selfId || e.startedAt == null || e.endedAt == null) continue;
+      final prev = myMeetings.byId(e.id);
+      if (prev != null && prev.next == e.next && prev.note == e.note) continue;
+      myMeetings.upsert(MeetingRecord.fromEntry(e, st, clockOffset: s.clockOffset));
+    }
   }
 }
 
