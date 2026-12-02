@@ -22,18 +22,32 @@ class EngineResult {
 ///    past the end of the admin's available time.
 ///  * Only the admin starts meetings and marks them complete.
 ///  * Guests can trade places with each other, but only when both agree.
+///    When the queue is full, a guest outside it can ask for someone's slot.
 ///  * The admin can note a tentative next meeting for anyone they've met.
+///  * When the admin's available time runs out with people still in the
+///    room's queue, everyone involved is told (see [checkTime]).
 class RoomEngine {
-  RoomEngine(RoomState initial) : _state = initial.copyWith(online: [initial.host]);
+  RoomEngine(RoomState initial, {DateTime? now})
+      : _state = initial.copyWith(online: [initial.host]) {
+    // A room restored after its time ran out has nothing left to announce.
+    if (initial.hasEnded(now ?? DateTime.now())) _timeUpFor = initial.availableUntil;
+  }
 
   RoomState _state;
   RoomState get state => _state;
+
+  /// The end of availability that [checkTime] last announced.
+  DateTime? _timeUpFor;
 
   static const int minMinutes = 1;
   static const int maxMinutes = 240;
   static const int minWindowMinutes = 15;
   static const int maxWindowMinutes = 12 * 60;
   static const int historyLimit = 100;
+
+  /// How far in the past a start time may be and still count as "now": the
+  /// time picker steps in 5 minutes, and a sheet can sit open for a while.
+  static const Duration startGrace = Duration(minutes: 5);
 
   bool isOnline(String memberId) => _state.online.any((m) => m.id == memberId);
 
@@ -71,8 +85,8 @@ class RoomEngine {
       'finish' => _finish(actorId, isHost, entry, now),
       'move' => _move(actorId, isHost, entry, msg),
       'edit' => _edit(actorId, isHost, entry, msg, now),
-      'swap_request' => _swapRequest(actorId, isHost, entry, now),
-      'swap_respond' => _swapRespond(actorId, msg),
+      'swap_request' => _swapRequest(actorId, isHost, entry, msg, now),
+      'swap_respond' => _swapRespond(actorId, msg, now),
       'swap_cancel' => _swapCancel(actorId, isHost, msg),
       'set_next' => _setNext(actorId, isHost, msg),
       'set_window' => _setWindow(actorId, isHost, msg, now),
@@ -250,10 +264,17 @@ class RoomEngine {
   // ---------------------------------------------------------------------------
   // Swaps between guests
 
-  EngineResult _swapRequest(String actorId, bool isHost, QueueEntry? target, DateTime now) {
+  EngineResult _swapRequest(
+    String actorId,
+    bool isHost,
+    QueueEntry? target,
+    Map<String, dynamic> msg,
+    DateTime now,
+  ) {
     if (isHost) return _err('As the admin, just move people directly.');
     final mine = _state.entryOf(actorId);
-    if (mine == null || !mine.isWaiting) return _err('Join the queue first to swap slots.');
+    if (mine == null) return _takeoverRequest(actorId, target, msg, now);
+    if (!mine.isWaiting) return _err('Your meeting has already started.');
     if (target == null || !target.isWaiting) return _err('That slot can’t be swapped right now.');
     if (target.id == mine.id) return EngineResult.none;
 
@@ -290,11 +311,52 @@ class RoomEngine {
     ]);
   }
 
-  EngineResult _swapRespond(String actorId, Map<String, dynamic> msg) {
+  /// Someone who isn't in line asks for [target]'s slot, because the queue
+  /// has no room left for the time they need.
+  EngineResult _takeoverRequest(String actorId, QueueEntry? target, Map<String, dynamic> msg, DateTime now) {
+    final actor = _member(actorId);
+    if (actor == null) return _err('You are not connected to this room.');
+    if (_state.hasEnded(now)) return _err('${_with()} is no longer available today.');
+    if (target == null || !target.isWaiting) return _err('That slot can’t be taken over right now.');
+    final minutes = msg.containsKey('minutes') ? _minutes(msg['minutes']) : target.minutes;
+    final left = _state.minutesLeft(now);
+    if (minutes <= left) return _err('There’s still room for ${fmtMinutes(minutes)} — join the queue instead.');
+    final fits = left + target.minutes;
+    if (minutes > fits) {
+      return _err('Only ${fmtMinutes(fits)} would fit in ${target.member.firstName}’s slot.');
+    }
+    final request = SwapRequest(
+      id: newId(8),
+      fromEntryId: null,
+      toEntryId: target.id,
+      fromMemberId: actorId,
+      toMemberId: target.member.id,
+      createdAt: now,
+      fromName: actor.name,
+      minutes: minutes,
+      note: _note(msg['note']),
+    );
+    _commit(() => _state = _state.copyWith(swaps: [
+          ..._state.swaps.where((s) => s.fromMemberId != actorId),
+          request,
+        ]));
+    final pos = _state.positionOf(target.member.id) ?? 0;
+    return EngineResult(changed: true, events: [
+      RoomEvent(
+        kind: 'swap_request',
+        title: '${actor.firstName} wants your slot',
+        subtitle: 'They’d take #$pos and you’d leave the queue',
+        actorId: actorId,
+        targetId: target.member.id,
+      ),
+    ]);
+  }
+
+  EngineResult _swapRespond(String actorId, Map<String, dynamic> msg, DateTime now) {
     final req = _swap(msg['id']);
     if (req == null) return _err('That swap request is no longer open.');
     if (req.toMemberId != actorId) return _err('That swap request isn’t for you.');
-    if (msg['accept'] == true) return _doSwap(req, actorId);
+    if (msg['accept'] == true) return req.takeover ? _doTakeover(req, actorId, now) : _doSwap(req, actorId);
     _commit(() => _state = _state.copyWith(swaps: _state.swaps.where((s) => s.id != req.id).toList()));
     final responder = _member(actorId)?.firstName ?? 'They';
     return EngineResult(changed: true, events: [
@@ -316,7 +378,7 @@ class RoomEngine {
   }
 
   EngineResult _doSwap(SwapRequest req, String actorId) {
-    final a = _state.entryById(req.fromEntryId);
+    final a = _state.entryById(req.fromEntryId!);
     final b = _state.entryById(req.toEntryId);
     if (a == null || b == null || !a.isWaiting || !b.isWaiting) {
       _commit(() => _state = _state.copyWith(swaps: _state.swaps.where((s) => s.id != req.id).toList()));
@@ -343,15 +405,82 @@ class RoomEngine {
     ]);
   }
 
-  /// Drops requests whose slots are gone or no longer waiting.
+  /// The asker takes over the slot; its owner leaves the queue.
+  EngineResult _doTakeover(SwapRequest req, String actorId, DateTime now) {
+    EngineResult gone(String message) {
+      _commit(() => _state = _state.copyWith(swaps: _state.swaps.where((s) => s.id != req.id).toList()));
+      return EngineResult(changed: true, error: message);
+    }
+
+    final slot = _state.entryById(req.toEntryId);
+    if (slot == null || !slot.isWaiting) return gone('Your slot has already moved on.');
+    if (_state.entryOf(req.fromMemberId) != null) return gone('${req.fromFirstName} is already in the queue.');
+    if (req.minutes > _state.minutesLeft(now) + slot.minutes) {
+      return gone('${req.fromFirstName}’s ${fmtMinutes(req.minutes)} no longer fits in your slot.');
+    }
+    final member = _member(req.fromMemberId) ?? Member(id: req.fromMemberId, name: req.fromName);
+    final taken = QueueEntry(
+      id: newId(8),
+      member: member,
+      minutes: req.minutes,
+      note: req.note,
+      createdAt: now,
+    );
+    _commit(() => _state = _state.copyWith(
+          queue: [for (final e in _state.queue) e.id == slot.id ? taken : e],
+          history: _pushHistory(slot.copyWith(status: EntryStatus.left, endedAt: now)),
+          swaps: _state.swaps.where((s) => s.id != req.id).toList(),
+        ));
+    final pos = _state.positionOf(member.id) ?? 0;
+    return EngineResult(changed: true, events: [
+      RoomEvent(
+        kind: 'swapped_in',
+        title: '${member.firstName} took ${slot.member.firstName}’s slot',
+        subtitle: '${member.firstName} is now #$pos · ${slot.member.firstName} left the queue',
+        actorId: actorId,
+        targetId: member.id,
+      ),
+    ]);
+  }
+
+  /// Drops requests whose slots are gone or no longer waiting, and takeovers
+  /// whose asker has since got into the queue some other way.
   void _pruneSwaps() {
     if (_state.swaps.isEmpty) return;
     bool waiting(String id) => _state.entryById(id)?.isWaiting ?? false;
     final kept = [
       for (final s in _state.swaps)
-        if (waiting(s.fromEntryId) && waiting(s.toEntryId)) s,
+        if (waiting(s.toEntryId) &&
+            (s.takeover ? _state.entryOf(s.fromMemberId) == null : waiting(s.fromEntryId!)))
+          s,
     ];
     if (kept.length != _state.swaps.length) _state = _state.copyWith(swaps: kept);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Time
+
+  /// Call regularly (the host does, and right when availability ends). Once
+  /// the admin's available time is over while someone is still in a meeting
+  /// or waiting, returns a `time_up` event for everyone, once per window.
+  EngineResult checkTime(DateTime now) {
+    final until = _state.availableUntil;
+    if (!_state.hasEnded(now) || _timeUpFor == until) return EngineResult.none;
+    _timeUpFor = until;
+    final a = _state.active;
+    final waiting = _state.waiting.length;
+    if (a == null && waiting == 0) return EngineResult.none;
+    return EngineResult(events: [
+      RoomEvent(
+        kind: 'time_up',
+        title: '${_with()}’s available time is over',
+        subtitle: [
+          if (a != null) '${a.member.firstName}’s meeting is still going',
+          if (waiting > 0) '$waiting still waiting',
+        ].join(' · '),
+        targetId: a?.member.id,
+      ),
+    ]);
   }
 
   // ---------------------------------------------------------------------------
@@ -389,6 +518,11 @@ class RoomEngine {
       return _err('Availability must be between ${fmtMinutes(minWindowMinutes)} and ${fmtMinutes(maxWindowMinutes)}.');
     }
     final from = DateTime.fromMillisecondsSinceEpoch(fromMs);
+    // A window that already began may keep its start; a new start can't be
+    // in the past.
+    if (from != _state.availableFrom && from.isBefore(now.subtract(startGrace))) {
+      return _err('That start time has already passed — pick now or later.');
+    }
     final until = from.add(Duration(minutes: minutes));
     final tentative = _state.copyWith(availableFrom: from, availableMinutes: minutes);
     final queueEnds = tentative.schedule(now).freeAt;

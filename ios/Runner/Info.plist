@@ -4,6 +4,13 @@
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Call Slot uses your local network to find meeting rooms on your Wi-Fi and to host your own.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Call Slot uses Bluetooth to show meeting rooms when you’re near the admin’s device, and to let people nearby join your room, even without sharing Wi-Fi.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
+	</array>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_callslot._tcp</string>

@@ -6,6 +6,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 
 import 'app.dart';
 import 'app_controller.dart';
+import 'core/frame_stats.dart';
 import 'theme/app_theme.dart';
 import 'ui/widgets/glass.dart';
 
@@ -31,4 +32,5 @@ Future<void> main() async {
   unawaited(controller.loadSounds());
   unawaited(controller.loadNotifications());
   runApp(CallSlotApp(controller: controller));
+  FrameStats.start();
 }

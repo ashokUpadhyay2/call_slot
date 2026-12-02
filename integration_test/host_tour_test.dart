@@ -1,7 +1,9 @@
 // Drives the ADMIN side on one device/simulator: signs in as the admin,
 // creates a room with an availability window, lets three bot guests (real
-// WebSocket clients) fill it up and swap slots, starts a meeting, swipes it
-// into "Completed", plans the next meeting and opens the history.
+// WebSocket clients) fill it up, swap slots and take over a slot from outside
+// the full queue, starts a meeting from the dock, swipes it into "Completed"
+// (the time chart grows meanwhile), plans the next meeting and filters the
+// history.
 //
 //   flutter test integration_test/host_tour_test.dart -d <device-id>
 //
@@ -88,6 +90,15 @@ void main() {
     await t.ensureVisible(find.text('1h'));
     await t.tap(find.text('1h'));
     await pumpFor(t, const Duration(milliseconds: 900));
+    // A later start: the wheel has the day in it and nothing before now.
+    await t.tap(find.text('Pick a time'));
+    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(find.byType(CupertinoDatePicker), findsOneWidget);
+    final picker = t.widget<CupertinoDatePicker>(find.byType(CupertinoDatePicker));
+    expect(picker.minimumDate!.isAfter(DateTime.now()), isTrue);
+    await capture(t, 'admin_04a_pick_time');
+    await t.tap(find.text('From now'));
+    await pumpFor(t, const Duration(milliseconds: 900));
     await capture(t, 'admin_04_create_sheet');
     await t.ensureVisible(find.text('Create room'));
     await t.tap(find.text('Create room'));
@@ -132,8 +143,18 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 1500));
     await capture(t, 'admin_06_full_queue');
 
-    // Only the admin starts meetings.
-    await t.tap(find.text('Start meeting'));
+    // Dan, outside the full queue, asks Ben for his slot; Ben gives it up.
+    bots[3].send('swap_request', {'id': host.state.entryOf('bot-ben')!.id, 'minutes': 10, 'note': 'Laptop'});
+    await pumpUntil(t, () => bots[1].state?.swaps.any((r) => r.takeover) ?? false, what: 'takeover request');
+    bots[1].send('swap_respond', {'id': bots[1].state!.swaps.single.id, 'accept': true});
+    await pumpUntil(t, () => host.state.entryOf('bot-dan') != null, what: 'takeover applied');
+    expect(host.state.entryOf('bot-ben'), isNull);
+    expect(host.state.waiting.map((e) => e.member.id), ['bot-ana', 'bot-cat', 'bot-dan']);
+    await pumpFor(t, const Duration(milliseconds: 1500));
+    await capture(t, 'admin_06b_taken_over');
+
+    // Only the admin starts meetings: from the dock.
+    await t.tap(find.text('Start with Ana'));
     await pumpFor(t, const Duration(milliseconds: 2500));
     expect(host.state.active?.member.id, 'bot-ana');
     await capture(t, 'admin_07_in_meeting');
@@ -190,7 +211,22 @@ void main() {
     // A timeline by day; one guest so far, so no person filter yet.
     expect(find.text('Ana Lopez'), findsOneWidget);
     expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Export CSV'), findsOneWidget);
     await capture(t, 'admin_13_history');
+
+    // Filters: this week, only meetings that finished early (Ana did).
+    await t.tap(find.text('Filter'));
+    await pumpFor(t, const Duration(milliseconds: 1000));
+    await t.tap(find.text('Last 7 days'));
+    await t.tap(find.text('Finished early'));
+    await pumpFor(t, const Duration(milliseconds: 600));
+    await capture(t, 'admin_13a_filter_sheet');
+    await t.tap(find.textContaining('Show 1 meeting'));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    expect(find.text('Finished early'), findsOneWidget); // removable chip
+    await capture(t, 'admin_13b_filtered');
+    await t.tap(find.text('Finished early'));
+    await pumpFor(t, const Duration(milliseconds: 600));
 
     for (final b in bots) {
       await b.close();
@@ -209,8 +245,14 @@ void main() {
     await capture(t, 'admin_14_your_rooms');
 
     // Room history on the home screen; a room opens its own timeline.
+    // The room just ended can stay listed nearby for a moment; once it goes
+    // the page shifts, so let the lobby settle before aiming at a row.
+    await pumpUntilFound(t, find.text('Looking for rooms…'), timeout: const Duration(seconds: 30));
+    await pumpFor(t, const Duration(milliseconds: 600));
     await t.scrollUntilVisible(find.text('Room history'), 300, scrollable: find.byType(Scrollable).first);
-    await pumpFor(t, const Duration(milliseconds: 800));
+    // Further up by the heading itself, so the room's row clears the floating dock.
+    await t.drag(find.text('Room history'), const Offset(0, -320));
+    await pumpFor(t, const Duration(milliseconds: 1000));
     await capture(t, 'admin_14b_room_history');
     await t.tap(find.text('1:1s with Priya').last);
     await pumpFor(t, const Duration(milliseconds: 1500));

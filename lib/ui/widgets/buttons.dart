@@ -7,6 +7,19 @@ import '../../theme/app_theme.dart';
 import 'glass.dart';
 import 'pressable.dart';
 
+/// How wide [label] is on one line, at the user's text size.
+double _labelWidth(BuildContext context, String label, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: label, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
 /// Glossy mint pill — the main call to action. Periodically shimmers.
 class PrimaryButton extends StatelessWidget {
   const PrimaryButton({
@@ -29,23 +42,29 @@ class PrimaryButton extends StatelessWidget {
   final bool shimmer;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => _build(context, box.maxWidth));
+
+  Widget _build(BuildContext context, double maxWidth) {
     final enabled = onTap != null && !busy;
+    final style = T.headline.copyWith(color: Palette.ink, fontWeight: FontWeight.w700);
+    // On a narrow phone the padding, then the icon, give way before the
+    // label is cut short; a label that still doesn't fit shrinks a little.
+    final text = _labelWidth(context, label, style);
+    final pad = maxWidth >= text + 2 * 26 + 30 ? 26.0 : 14.0;
+    final showIcon = busy || (icon != null && maxWidth >= text + 2 * pad + 30);
     Widget content = Row(
       mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (busy)
           CupertinoActivityIndicator(color: Palette.ink, radius: 10)
-        else if (icon != null)
+        else if (showIcon)
           Icon(icon, color: Palette.ink, size: 20),
-        if (busy || icon != null) const SizedBox(width: 10),
+        if (showIcon) const SizedBox(width: 10),
         Flexible(
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: T.headline.copyWith(color: Palette.ink, fontWeight: FontWeight.w700),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(label, maxLines: 1, style: style),
           ),
         ),
       ],
@@ -53,7 +72,7 @@ class PrimaryButton extends StatelessWidget {
 
     Widget button = Container(
       height: height,
-      padding: const EdgeInsets.symmetric(horizontal: 26),
+      padding: EdgeInsets.symmetric(horizontal: pad),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(height / 2),
         gradient: LinearGradient(

@@ -20,6 +20,7 @@ import '../widgets/droplets.dart';
 import '../widgets/flight.dart';
 import '../widgets/glass.dart';
 import '../widgets/ripples.dart';
+import '../widgets/time_chart.dart';
 import '../widgets/transitions.dart';
 import 'history_screen.dart';
 import 'room_widgets.dart';
@@ -36,7 +37,8 @@ class _RoomScreenState extends State<RoomScreen> {
   RoomSession get s => widget.session;
   int _celebrate = 0;
 
-  /// Where the person in the meeting is drawn (flight source).
+  /// Where the person in the meeting is drawn (flight source): the admin's
+  /// dock card, or the "in a meeting" row for guests.
   final GlobalKey _activeKey = GlobalKey();
 
   /// Where the newest completed row goes (flight target).
@@ -110,7 +112,7 @@ class _RoomScreenState extends State<RoomScreen> {
       to = Rect.fromCenter(center: Offset(to.center.dx, -60), width: to.width, height: to.height);
     }
     // Keep the card's proportions while it flies.
-    final start = Rect.fromCenter(center: from.center, width: min(from.width, to.width + 40), height: 92);
+    final start = Rect.fromCenter(center: from.center, width: min(from.width, to.width + 40), height: MeetingTile.height);
     flyBetween(
       overlay,
       from: start,
@@ -166,6 +168,8 @@ class _RoomScreenState extends State<RoomScreen> {
       case 'swap':
         HapticFeedback.mediumImpact();
         s.send('swap_request', {'id': e.id});
+      case 'takeover':
+        await _takeover(e);
       case 'cancel_swap':
         final req = st?.swapFrom(s.selfId);
         if (req != null) s.send('swap_cancel', {'id': req.id});
@@ -188,6 +192,29 @@ class _RoomScreenState extends State<RoomScreen> {
           confirmLabel: 'Remove',
         );
         if (ok) s.send('leave', {'id': e.id});
+    }
+  }
+
+  /// A guest outside a full queue picks whose slot to ask for.
+  Future<void> _askForSlot() async {
+    if (s.state == null || s.isHost) return;
+    final e = await showGlassSheet<QueueEntry>(context, builder: (_) => PickSlotSheet(session: s));
+    if (e != null && mounted) await _takeover(e);
+  }
+
+  /// Ask [e] for their slot, with the time this guest needs.
+  Future<void> _takeover(QueueEntry e) async {
+    final r = await showGlassSheet<JoinResult>(
+      context,
+      builder: (_) => JoinQueueSheet(session: s, takeover: e),
+    );
+    if (r == null || !mounted) return;
+    HapticFeedback.mediumImpact();
+    if (r.join) {
+      // Enough time freed up meanwhile: no need to bother anyone.
+      s.send('join', {'minutes': r.minutes, 'note': r.note});
+    } else {
+      s.send('swap_request', {'id': e.id, 'minutes': r.minutes, 'note': r.note});
     }
   }
 
@@ -214,7 +241,11 @@ class _RoomScreenState extends State<RoomScreen> {
 
   void _people() => showGlassSheet(context, builder: (_) => PeopleSheet(session: s));
 
-  void _history() => Navigator.of(context).push(LiquidPageRoute(builder: (_) => HistoryScreen(session: s)));
+  void _history() {
+    // Meeting history is the admin's alone.
+    if (!s.isHost) return;
+    Navigator.of(context).push(LiquidPageRoute(builder: (_) => HistoryScreen(session: s)));
+  }
 
   void _invite() {
     if (s case final HostSession host) showGlassSheet(context, builder: (_) => InviteSheet(session: host));
@@ -312,19 +343,42 @@ class _RoomScreenState extends State<RoomScreen> {
         onBack: () => Navigator.of(context).pop(),
         onMenu: _menu,
         onPeople: _people,
-        onHistory: _history,
-      );
-
-  Widget _nowCard(RoomState st, double orbSize) => NowCard(
-        st: st,
-        session: s,
-        orbSize: orbSize,
-        activeKey: _activeKey,
-        onComplete: _complete,
+        onHistory: s.isHost ? _history : null,
       );
 
   Widget _availabilityCard(RoomState st) =>
       AvailabilityCard(st: st, session: s, onEdit: s.isHost ? _availability : null);
+
+  Widget _chart(RoomState st) => GuestTimeChart(st: st, session: s);
+
+  /// Who's in with the admin, for guests (the admin's card is in the dock).
+  Widget _inMeeting(RoomState st) {
+    final a = st.active;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 450),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: a == null || s.isHost
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              key: ValueKey(a.id),
+              padding: const EdgeInsets.only(bottom: 16),
+              child: NowMeetingRow(st: st, session: s, entry: a, tileKey: _activeKey),
+            ).animate().fadeIn(duration: 400.ms).moveY(begin: -8, end: 0),
+    );
+  }
+
+  Widget _dock(RoomState st, {bool inline = false}) => RoomDock(
+        st: st,
+        session: s,
+        onJoin: _join,
+        onEditMine: _edit,
+        onInvite: _invite,
+        onComplete: _complete,
+        onAskForSlot: _askForSlot,
+        activeKey: s.isHost ? _activeKey : null,
+        inline: inline,
+      );
 
   Widget _completed(RoomState st) {
     final app = AppScope.of(context);
@@ -369,8 +423,11 @@ class _RoomScreenState extends State<RoomScreen> {
     return TickBuilder(
       interval: const Duration(seconds: 15),
       builder: (context) {
-        final sched = st.schedule(s.now());
+        final now = s.now();
+        final sched = st.schedule(now);
         final waiting = st.waiting;
+        // Outside a full queue: anyone in line can be asked for their slot.
+        final iCanTakeOver = !s.isHost && mine == null && st.isFull(now) && !st.hasEnded(now);
         return Column(
           children: [
             AnimatedQueue<QueueEntry>(
@@ -384,7 +441,7 @@ class _RoomScreenState extends State<RoomScreen> {
                 session: s,
                 roomBusy: st.active != null,
                 online: online.contains(e.member.id),
-                canSwap: iCanSwap && e.id != mine.id,
+                canSwap: (iCanSwap && e.id != mine.id) || iCanTakeOver,
                 swap: outgoing?.toEntryId == e.id
                     ? SwapMark.iAsked
                     : incomingFrom.contains(e.id)
@@ -397,7 +454,7 @@ class _RoomScreenState extends State<RoomScreen> {
               duration: const Duration(milliseconds: 450),
               child: waiting.isEmpty ? EmptyQueueHint(isHost: s.isHost) : const SizedBox(width: double.infinity),
             ),
-            if (iCanSwap && waiting.length > 1 && outgoing == null)
+            if (((iCanSwap && waiting.length > 1) || (iCanTakeOver && waiting.isNotEmpty)) && outgoing == null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Row(
@@ -405,7 +462,14 @@ class _RoomScreenState extends State<RoomScreen> {
                   children: [
                     Icon(CupertinoIcons.arrow_2_squarepath, size: 13, color: Palette.sage),
                     const SizedBox(width: 6),
-                    Text('Tap someone to ask them to swap slots', style: T.caption.copyWith(fontSize: 12)),
+                    Flexible(
+                      child: Text(
+                        iCanTakeOver
+                            ? 'The queue is full — tap someone to ask for their slot'
+                            : 'Tap someone to ask them to swap slots',
+                        style: T.caption.copyWith(fontSize: 12),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -417,7 +481,6 @@ class _RoomScreenState extends State<RoomScreen> {
 
   Widget _narrow(RoomState st, BoxConstraints box) {
     final mq = MediaQuery.of(context);
-    final orbSize = min(box.maxWidth - 130, 250.0);
     return Stack(
       children: [
         // Scrolling glass shares one backdrop capture; the floating dock stays
@@ -437,28 +500,30 @@ class _RoomScreenState extends State<RoomScreen> {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                 sliver: SliverToBoxAdapter(
-                  child: _nowCard(st, orbSize)
+                  child: _availabilityCard(st)
                       .animate()
                       .fadeIn(duration: 500.ms, delay: 100.ms)
                       .moveY(begin: 24, end: 0, curve: Curves.easeOutCubic),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                sliver: SliverToBoxAdapter(
-                  child: _availabilityCard(st)
-                      .animate()
-                      .fadeIn(duration: 500.ms, delay: 200.ms)
-                      .moveY(begin: 20, end: 0, curve: Curves.easeOutCubic),
+              // Each guest's time is meeting history: the admin's alone.
+              if (s.isHost)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: _chart(st)
+                        .animate()
+                        .fadeIn(duration: 500.ms, delay: 200.ms)
+                        .moveY(begin: 20, end: 0, curve: Curves.easeOutCubic),
+                  ),
                 ),
-              ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(20, 28, 20, 12),
                 sliver: SliverToBoxAdapter(child: SectionHeader(title: 'Up next', count: st.waiting.length)),
               ),
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverToBoxAdapter(child: _queue(st)),
+                sliver: SliverToBoxAdapter(child: Column(children: [_inMeeting(st), _queue(st)])),
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
@@ -468,20 +533,13 @@ class _RoomScreenState extends State<RoomScreen> {
             ],
           ),
         ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: RoomDock(st: st, session: s, onJoin: _join, onEditMine: _edit, onInvite: _invite),
-        ),
+        Positioned(left: 0, right: 0, bottom: 0, child: _dock(st)),
       ],
     );
   }
 
   Widget _wide(RoomState st, BoxConstraints box) {
     final mq = MediaQuery.of(context);
-    final leftColumn = (box.maxWidth - 56 - 22) * 11 / 20;
-    final orbSize = min(leftColumn * 0.62, min(box.maxHeight * 0.36, 360.0));
     // No floating glass here (the dock sits inside the "Up next" card), so all of
     // it can share one backdrop capture.
     return BackdropGroup(
@@ -503,10 +561,9 @@ class _RoomScreenState extends State<RoomScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _nowCard(st, orbSize),
-                          const SizedBox(height: 14),
                           _availabilityCard(st),
                           const SizedBox(height: 14),
+                          if (s.isHost) ...[_chart(st), const SizedBox(height: 14)],
                           _completed(st),
                         ],
                       ),
@@ -529,18 +586,11 @@ class _RoomScreenState extends State<RoomScreen> {
                             child: SingleChildScrollView(
                               physics: const BouncingScrollPhysics(),
                               clipBehavior: Clip.none,
-                              child: Column(children: [_swapRequests(st), _queue(st)]),
+                              child: Column(children: [_swapRequests(st), _inMeeting(st), _queue(st)]),
                             ),
                           ),
                           const SizedBox(height: 12),
-                          RoomDock(
-                            st: st,
-                            session: s,
-                            onJoin: _join,
-                            onEditMine: _edit,
-                            onInvite: _invite,
-                            inline: true,
-                          ),
+                          _dock(st, inline: true),
                         ],
                       ),
                     ).animate().fadeIn(duration: 500.ms, delay: 120.ms).moveX(begin: 24, end: 0, curve: Curves.easeOutCubic),

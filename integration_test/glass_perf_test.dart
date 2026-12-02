@@ -15,10 +15,12 @@ import 'dart:ui';
 import 'package:call_slot/main.dart' as app;
 import 'package:call_slot/models/member.dart';
 import 'package:call_slot/net/client_session.dart';
+import 'package:call_slot/net/discovery.dart';
 import 'package:call_slot/net/host_session.dart';
 import 'package:call_slot/net/net_utils.dart';
 import 'package:call_slot/net/room_session.dart';
 import 'package:call_slot/ui/widgets/avatar.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,7 +88,10 @@ Future<void> measure(WidgetTester t, String label, Future<void> Function() body)
       '| raster ${stats(raster)} | build ${stats(build)} | >16.7ms $slow');
 }
 
-Future<void> shot(WidgetTester t, String name) => capture(t, name);
+/// Screenshots need a debug build; profile runs are for timings only.
+Future<void> shot(WidgetTester t, String name) async {
+  if (kDebugMode) await capture(t, name);
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
@@ -133,8 +138,13 @@ void main() {
     hosts[1].send('start', {'id': hosts[1].state.entryOf('bot-guest')!.id});
 
     final discovery = controllerOf(t).discovery;
+    // Android doesn't discover rooms an app hosts for itself, so list them.
+    for (final h in hosts) {
+      final json = await fetchRoomInfo(infoUri('127.0.0.1', h.port));
+      if (json != null) discovery.debugAddRoom('127.0.0.1', h.port, json);
+    }
     await pumpUntil(t, () => discovery.rooms.length >= hosts.length && discovery.rooms.every((r) => r.info != null),
-        timeout: const Duration(seconds: 40), what: 'rooms to be discovered');
+        timeout: const Duration(seconds: 40), what: 'rooms to be listed');
     await pumpFor(t, const Duration(seconds: 2));
     await shot(t, 'glass_home');
 

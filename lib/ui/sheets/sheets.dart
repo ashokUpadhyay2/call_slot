@@ -9,6 +9,7 @@ import '../../core/room_engine.dart';
 import '../../models/member.dart';
 import '../../models/saved_room.dart';
 import '../../models/room_state.dart';
+import '../../net/ble/ble_host.dart';
 import '../../net/host_session.dart';
 import '../../net/net_utils.dart';
 import '../../net/room_session.dart';
@@ -261,7 +262,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           reopening ? 'Open room' : 'New room',
           reopening
               ? 'Just set when you’re available.'
-              : 'Guests on this Wi-Fi will see it instantly.',
+              : 'Guests nearby or on this Wi-Fi will see it instantly.',
         ),
         if (_saved.isNotEmpty) ...[
           const SizedBox(height: 18),
@@ -344,61 +345,53 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
 // Availability
 
 /// When the admin is available for meetings: starting now or at a set time,
-/// for a number of minutes.
+/// for a number of minutes. A start time can never be in the past, except
+/// that a window which has already begun may keep its start ([started]).
 class AvailabilityChoice {
-  const AvailabilityChoice._(
-    this.at,
-    this.minutes, {
-    this.allowTomorrow = true,
-  });
+  const AvailabilityChoice._(this.at, this.minutes, {this.started});
 
-  factory AvailabilityChoice.now(int minutes) =>
-      AvailabilityChoice._(null, minutes);
-  factory AvailabilityChoice.at(
-    DateTime at,
-    int minutes, {
-    bool allowTomorrow = true,
-  }) => AvailabilityChoice._(at, minutes, allowTomorrow: allowTomorrow);
+  factory AvailabilityChoice.now(int minutes) => AvailabilityChoice._(null, minutes);
+  factory AvailabilityChoice.at(DateTime at, int minutes) => AvailabilityChoice._(at, minutes);
+
+  /// Changing a live room's window that starts at [from]: if it has already
+  /// begun, its start can be kept.
+  factory AvailabilityChoice.editing(DateTime from, int minutes, DateTime now) =>
+      AvailabilityChoice._(from, minutes, started: from.isAfter(now) ? null : from);
 
   /// Null means "from now".
   final DateTime? at;
   final int minutes;
 
-  /// A picked time whose window is already over today means tomorrow.
-  final bool allowTomorrow;
+  /// The start of a window that is already under way.
+  final DateTime? started;
 
-  AvailabilityChoice copyWith({
-    DateTime? at,
-    bool clearAt = false,
-    int? minutes,
-  }) => AvailabilityChoice._(
-    clearAt ? null : (at ?? this.at),
-    minutes ?? this.minutes,
-    allowTomorrow: allowTomorrow,
-  );
+  bool get keepsStart => started != null && at == started;
 
-  ({DateTime from, int minutes}) resolve(DateTime now) {
-    final at = this.at;
-    if (at == null) return (from: now, minutes: minutes);
-    var from = at;
-    if (allowTomorrow && !from.add(Duration(minutes: minutes)).isAfter(now)) {
-      from = from.add(const Duration(days: 1));
-    }
-    return (from: from, minutes: minutes);
-  }
+  AvailabilityChoice copyWith({DateTime? at, bool clearAt = false, int? minutes}) =>
+      AvailabilityChoice._(clearAt ? null : (at ?? this.at), minutes ?? this.minutes, started: started);
+
+  ({DateTime from, int minutes}) resolve(DateTime now) => (from: at ?? now, minutes: minutes);
+
+  /// A picked start that has gone by (e.g. the sheet sat open for a while).
+  bool startPassed(DateTime now) =>
+      at != null && !keepsStart && at!.isBefore(now.subtract(RoomEngine.startGrace));
 
   bool isValid(DateTime now) {
+    if (startPassed(now)) return false;
     final r = resolve(now);
     return r.from.add(Duration(minutes: r.minutes)).isAfter(now);
   }
 }
 
+/// The earliest time the picker offers: the next 5-minute mark after [now]
+/// ("From now" covers the present).
+DateTime _nextFive(DateTime now) {
+  final t = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+  return t.add(Duration(minutes: 5 - t.minute % 5));
+}
+
 class AvailabilityPicker extends StatefulWidget {
-  const AvailabilityPicker({
-    super.key,
-    required this.value,
-    required this.onChanged,
-  });
+  const AvailabilityPicker({super.key, required this.value, required this.onChanged});
   final AvailabilityChoice value;
   final ValueChanged<AvailabilityChoice> onChanged;
 
@@ -406,120 +399,134 @@ class AvailabilityPicker extends StatefulWidget {
   State<AvailabilityPicker> createState() => _AvailabilityPickerState();
 }
 
+enum _Start { since, now, pick }
+
 class _AvailabilityPickerState extends State<AvailabilityPicker> {
   static const _presets = [60, 90, 120, 180, 240];
   static const _step = 30;
-  late bool _picking = widget.value.at != null;
+
+  /// How far ahead a start can be picked.
+  static const _daysAhead = 7;
 
   AvailabilityChoice get v => widget.value;
 
+  _Start get _start => v.keepsStart
+      ? _Start.since
+      : v.at == null
+          ? _Start.now
+          : _Start.pick;
+
   void _setMinutes(int m) {
-    final clamped = m.clamp(
-      RoomEngine.minWindowMinutes,
-      RoomEngine.maxWindowMinutes,
-    );
+    final clamped = m.clamp(RoomEngine.minWindowMinutes, RoomEngine.maxWindowMinutes);
     if (clamped == v.minutes) return;
     HapticFeedback.selectionClick();
     widget.onChanged(v.copyWith(minutes: clamped));
   }
 
-  DateTime _roundedNow() {
-    final n = DateTime.now();
-    final m = ((n.minute / 15).ceil() * 15);
-    return DateTime(n.year, n.month, n.day, n.hour, m);
-  }
+  /// A first suggestion when switching to "Pick a time": the next quarter hour.
+  DateTime _suggested(DateTime now) => DateTime(now.year, now.month, now.day, now.hour, (now.minute ~/ 15 + 1) * 15);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => TickBuilder(
+        // Keeps "now" and the earliest pickable time current while open.
+        interval: const Duration(seconds: 30),
+        builder: _content,
+      );
+
+  Widget _content(BuildContext context) {
     final now = DateTime.now();
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
     final r = v.resolve(now);
     final until = r.from.add(Duration(minutes: r.minutes));
     final valid = v.isValid(now);
     final day = fmtRelativeDay(r.from, now);
-    final summary = !valid
-        ? 'That time has already passed'
-        : 'Available ${fmtTimeRange(r.from, until, use24h: use24h)}${day == 'Today' ? '' : ' · ${day.toLowerCase()}'}';
-    final down = v.minutes <= 60
-        ? v.minutes - 15
-        : ((v.minutes - 1) ~/ _step) * _step;
-    final up = v.minutes < 60
-        ? v.minutes + 15
-        : (v.minutes ~/ _step + 1) * _step;
+    final summary = v.startPassed(now)
+        ? 'That time has already passed — pick a later one'
+        : !valid
+            ? 'That time has already passed'
+            : 'Available ${fmtTimeRange(r.from, until, use24h: use24h)}${day == 'Today' ? '' : ' · ${day.toLowerCase()}'}';
+    final down = v.minutes <= 60 ? v.minutes - 15 : ((v.minutes - 1) ~/ _step) * _step;
+    final up = v.minutes < 60 ? v.minutes + 15 : (v.minutes ~/ _step + 1) * _step;
+    final earliest = _nextFive(now);
+    final latest = DateTime(now.year, now.month, now.day + _daysAhead, 23, 55);
+    final picked = v.at;
+    if (_start == _Start.pick && picked != null && picked.isBefore(earliest.subtract(const Duration(minutes: 5)))) {
+      // The sheet sat open past the picked time: move it to the earliest one.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.value.at == picked) widget.onChanged(widget.value.copyWith(at: earliest));
+      });
+    }
+    final started = v.started;
+    final pickedLabel = v.at == null || _start != _Start.pick
+        ? 'Pick a time'
+        : [
+            if (fmtRelativeDay(v.at!, now) != 'Today') fmtRelativeDay(v.at!, now),
+            'From ${fmtTime(v.at!, use24h: use24h)}',
+          ].join(' · ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('WHEN ARE YOU AVAILABLE FOR MEETINGS?', style: T.overline),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            ChipButton(
-              label: 'From now',
-              icon: CupertinoIcons.bolt_fill,
-              selected: v.at == null,
-              onTap: () {
-                setState(() => _picking = false);
-                widget.onChanged(v.copyWith(clearAt: true));
-              },
-            ),
-            const SizedBox(width: 8),
-            ChipButton(
-              label: v.at == null
-                  ? 'Pick a time'
-                  : 'From ${fmtTime(v.at!, use24h: use24h)}',
-              icon: CupertinoIcons.clock,
-              selected: v.at != null,
-              onTap: () {
-                setState(() => _picking = true);
-                if (v.at == null)
-                  widget.onChanged(v.copyWith(at: _roundedNow()));
-              },
-            ),
-          ],
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            children: [
+              if (started != null) ...[
+                ChipButton(
+                  label: 'Since ${fmtTime(started, use24h: use24h)}',
+                  icon: CupertinoIcons.checkmark_circle,
+                  selected: _start == _Start.since,
+                  onTap: () => widget.onChanged(v.copyWith(at: started)),
+                ),
+                const SizedBox(width: 8),
+              ],
+              ChipButton(
+                label: 'From now',
+                icon: CupertinoIcons.bolt_fill,
+                selected: _start == _Start.now,
+                onTap: () => widget.onChanged(v.copyWith(clearAt: true)),
+              ),
+              const SizedBox(width: 8),
+              ChipButton(
+                label: pickedLabel,
+                icon: CupertinoIcons.clock,
+                selected: _start == _Start.pick,
+                onTap: () {
+                  if (_start != _Start.pick) widget.onChanged(v.copyWith(at: _suggested(now)));
+                },
+              ),
+            ],
+          ),
         ),
         AnimatedSize(
           duration: const Duration(milliseconds: 380),
           curve: Curves.easeOutCubic,
-          child: _picking && v.at != null
+          child: _start == _Start.pick
               ? Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: SizedBox(
-                    height: 150,
+                    height: 160,
                     child: CupertinoTheme(
                       data: CupertinoThemeData(
                         brightness: Palette.brightness,
                         textTheme: CupertinoTextThemeData(
-                          dateTimePickerTextStyle: TextStyle(
-                            color: Palette.mint,
-                            fontSize: 21,
-                          ),
+                          dateTimePickerTextStyle: TextStyle(color: Palette.mint, fontSize: 20),
                         ),
                       ),
+                      // The day is part of the wheel, and nothing before the
+                      // next 5-minute mark can be picked.
                       child: CupertinoDatePicker(
-                        mode: CupertinoDatePickerMode.time,
+                        key: ValueKey(earliest),
+                        mode: CupertinoDatePickerMode.dateAndTime,
                         minuteInterval: 5,
                         use24hFormat: use24h,
-                        initialDateTime: DateTime(
-                          v.at!.year,
-                          v.at!.month,
-                          v.at!.day,
-                          v.at!.hour,
-                          v.at!.minute - v.at!.minute % 5,
-                        ),
-                        onDateTimeChanged: (t) {
-                          final today = DateTime.now();
-                          widget.onChanged(
-                            v.copyWith(
-                              at: DateTime(
-                                today.year,
-                                today.month,
-                                today.day,
-                                t.hour,
-                                t.minute,
-                              ),
-                            ),
-                          );
-                        },
+                        minimumDate: earliest,
+                        maximumDate: latest,
+                        initialDateTime: _clampPick(v.at!, earliest, latest),
+                        onDateTimeChanged: (t) => widget.onChanged(v.copyWith(at: t)),
                       ),
                     ),
                   ),
@@ -534,27 +541,20 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
             GlassIconButton(
               icon: CupertinoIcons.minus,
               size: 48,
-              onTap: v.minutes > RoomEngine.minWindowMinutes
-                  ? () => _setMinutes(down)
-                  : null,
+              onTap: v.minutes > RoomEngine.minWindowMinutes ? () => _setMinutes(down) : null,
             ),
             Expanded(
               child: Center(
                 child: RollingText(
                   fmtMinutes(v.minutes),
-                  style: T.timer.copyWith(
-                    fontSize: 44,
-                    fontWeight: FontWeight.w300,
-                  ),
+                  style: T.timer.copyWith(fontSize: 44, fontWeight: FontWeight.w300),
                 ),
               ),
             ),
             GlassIconButton(
               icon: CupertinoIcons.plus,
               size: 48,
-              onTap: v.minutes < RoomEngine.maxWindowMinutes
-                  ? () => _setMinutes(up)
-                  : null,
+              onTap: v.minutes < RoomEngine.maxWindowMinutes ? () => _setMinutes(up) : null,
             ),
           ],
         ),
@@ -571,9 +571,7 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              valid
-                  ? CupertinoIcons.calendar
-                  : CupertinoIcons.exclamationmark_circle,
+              valid ? CupertinoIcons.calendar : CupertinoIcons.exclamationmark_circle,
               size: 16,
               color: Palette.sage,
             ),
@@ -590,6 +588,14 @@ class _AvailabilityPickerState extends State<AvailabilityPicker> {
       ],
     );
   }
+
+  /// The picker's starting point: [at] on a 5-minute mark, within range.
+  static DateTime _clampPick(DateTime at, DateTime earliest, DateTime latest) {
+    var t = DateTime(at.year, at.month, at.day, at.hour, at.minute - at.minute % 5);
+    if (t.isBefore(earliest)) t = earliest;
+    if (t.isAfter(latest)) t = latest;
+    return t;
+  }
 }
 
 /// The admin changes their available time for a live room.
@@ -602,10 +608,10 @@ class AvailabilitySheet extends StatefulWidget {
 }
 
 class _AvailabilitySheetState extends State<AvailabilitySheet> {
-  late AvailabilityChoice _v = AvailabilityChoice.at(
+  late AvailabilityChoice _v = AvailabilityChoice.editing(
     widget.session.toLocal(widget.session.state!.availableFrom),
     widget.session.state!.availableMinutes,
-    allowTomorrow: false,
+    DateTime.now(),
   );
 
   @override
@@ -614,10 +620,7 @@ class _AvailabilitySheetState extends State<AvailabilitySheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SheetTitle(
-          'Your availability',
-          'Staying longer? Extend it so more guests can join.',
-        ),
+        const _SheetTitle('Your availability', 'Staying longer? Extend it so more guests can join.'),
         const SizedBox(height: 18),
         AvailabilityPicker(value: _v, onChanged: (v) => setState(() => _v = v)),
         const SizedBox(height: 22),
@@ -629,9 +632,7 @@ class _AvailabilitySheetState extends State<AvailabilitySheet> {
               : () {
                   final r = _v.resolve(DateTime.now());
                   widget.session.send('set_window', {
-                    'from': r.from
-                        .add(widget.session.clockOffset)
-                        .millisecondsSinceEpoch,
+                    'from': r.from.add(widget.session.clockOffset).millisecondsSinceEpoch,
                     'minutes': r.minutes,
                   });
                   Navigator.pop(context);
@@ -1052,9 +1053,13 @@ class _SettingRow extends StatelessWidget {
 // Join queue / edit slot
 
 class JoinResult {
-  const JoinResult(this.minutes, this.note);
+  const JoinResult(this.minutes, this.note, {this.join = true});
   final int minutes;
   final String note;
+
+  /// Taking over a slot: false to ask for it, true when the time fits in
+  /// the queue after all, so it's an ordinary join.
+  final bool join;
 }
 
 class JoinQueueSheet extends StatefulWidget {
@@ -1065,6 +1070,7 @@ class JoinQueueSheet extends StatefulWidget {
     this.initialNote = '',
     this.editing = false,
     this.forName,
+    this.takeover,
   });
   final RoomSession session;
   final int initialMinutes;
@@ -1073,6 +1079,9 @@ class JoinQueueSheet extends StatefulWidget {
 
   /// Set when the admin edits someone else's slot.
   final String? forName;
+
+  /// The queue is full and this guest is asking for [takeover]'s slot.
+  final QueueEntry? takeover;
 
   @override
   State<JoinQueueSheet> createState() => _JoinQueueSheetState();
@@ -1097,14 +1106,21 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
   }
 
   /// The most this slot can be: what's left of the admin's available time,
-  /// plus what an existing slot already holds.
+  /// plus what an existing slot (mine, or the one I'm asking for) holds.
   int get _max {
     final st = widget.session.state;
     if (st == null) return RoomEngine.maxMinutes;
-    final left =
-        st.minutesLeft(widget.session.now()) +
-        (widget.editing ? widget.initialMinutes : 0);
+    final holds = widget.editing ? widget.initialMinutes : (_slot(st)?.minutes ?? 0);
+    final left = st.minutesLeft(widget.session.now()) + holds;
     return left.clamp(0, RoomEngine.maxMinutes);
+  }
+
+  /// The slot being asked for, while it's still in line.
+  QueueEntry? _slot(RoomState st) {
+    final t = widget.takeover;
+    if (t == null) return null;
+    final e = st.entryById(t.id);
+    return e != null && e.isWaiting ? e : null;
   }
 
   void _set(int m, int max) {
@@ -1133,23 +1149,34 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
               ? st.host.firstName
               : st.meetingWith.trim());
     final max = _max;
-    final full = max < 1;
+    final taking = widget.takeover != null;
+    final slot = st == null ? null : _slot(st);
+    final gone = taking && slot == null;
+    final full = max < 1 || gone;
     final tooLong = _minutes > max;
+    final free = st == null ? 0 : st.minutesLeft(s.now());
+    // Asking for a slot, but what's free now covers it: just join.
+    final fits = taking && _minutes <= free;
     final presets = [
       for (final p in _presets)
         if (p <= max) p,
     ];
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+    final holder = widget.takeover?.member.firstName ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _SheetTitle(
-          widget.editing
+          taking
+              ? 'Ask for $holder’s slot'
+              : widget.editing
               ? (widget.forName != null
                     ? 'Edit ${widget.forName}’s slot'
                     : 'Update your slot')
               : 'Join the queue',
-          'How much time do you need${with_.isEmpty ? '' : ' with $with_'}?',
+          taking
+              ? 'The queue is full. If $holder agrees, you take their place and they leave the queue.'
+              : 'How much time do you need${with_.isEmpty ? '' : ' with $with_'}?',
         ),
         const SizedBox(height: 18),
         Row(
@@ -1213,7 +1240,18 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
               final sched = st.schedule(s.now());
               final pos = st.waiting.length + 1;
               final String text;
-              if (full) {
+              if (gone) {
+                text = '$holder’s slot isn’t in line any more';
+              } else if (taking && tooLong) {
+                text = 'Up to ${fmtMinutes(max)} fits in $holder’s slot';
+              } else if (fits) {
+                text = 'There’s room for ${fmtMinutes(_minutes)} — you’ll just join the queue';
+              } else if (taking) {
+                final at = sched.etas[slot!.id];
+                final spot = st.positionOf(slot.member.id) ?? 0;
+                text = 'You’d be #$spot${at == null ? '' : ' · around ${fmtTime(s.toLocal(at), use24h: use24h)}'}'
+                    ' · $holder has ${fmtMinutes(slot.minutes)}';
+              } else if (full) {
                 text =
                     'The queue is full — $with_’s available time is booked up';
               } else if (tooLong) {
@@ -1253,17 +1291,21 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
         ],
         const SizedBox(height: 18),
         PrimaryButton(
-          label: widget.editing
+          label: taking && !fits
+              ? (gone ? 'Slot is gone' : 'Ask $holder · $_minutes min')
+              : widget.editing
               ? 'Save changes'
               : (full ? 'Queue is full' : 'Join queue · $_minutes min'),
-          icon: widget.editing
+          icon: taking && !fits
+              ? CupertinoIcons.arrow_2_squarepath
+              : widget.editing
               ? CupertinoIcons.checkmark_alt
               : CupertinoIcons.arrow_right_circle_fill,
           onTap: full || tooLong
               ? null
               : () => Navigator.pop(
                   context,
-                  JoinResult(_minutes, _note.text.trim()),
+                  JoinResult(_minutes, _note.text.trim(), join: !taking || fits),
                 ),
         ),
       ],
@@ -1295,6 +1337,9 @@ class EntryActionsSheet extends StatelessWidget {
     final mine = st.entryOf(session.selfId);
     final canSwap =
         !isHost && !isMe && mine != null && mine.isWaiting && entry.isWaiting;
+    final now = session.now();
+    // Outside a full queue: ask for this slot.
+    final canTakeOver = !isHost && mine == null && entry.isWaiting && st.isFull(now) && !st.hasEnded(now);
     final outgoing = st.swapFrom(session.selfId);
     final askedThem = outgoing != null && outgoing.toEntryId == entry.id;
     final incoming = st
@@ -1342,6 +1387,14 @@ class EntryActionsSheet extends StatelessWidget {
           'swap',
           CupertinoIcons.arrow_2_squarepath,
           'Ask ${entry.member.firstName} to swap slots',
+        ),
+      if (canTakeOver && askedThem)
+        const SheetAction('cancel_swap', CupertinoIcons.xmark, 'Cancel my request')
+      else if (canTakeOver)
+        SheetAction(
+          'takeover',
+          CupertinoIcons.arrow_2_squarepath,
+          'Ask ${entry.member.firstName} for their slot',
         ),
       if (isHost && st.active == null)
         const SheetAction(
@@ -1398,6 +1451,13 @@ class EntryActionsSheet extends StatelessWidget {
             ),
           ],
         ),
+        if (canTakeOver && !askedThem) ...[
+          const SizedBox(height: 12),
+          Text(
+            'The queue is full. If ${entry.member.firstName} agrees, you’ll take #${idx + 1} and they’ll leave the queue.',
+            style: T.caption,
+          ),
+        ],
         if (canSwap && !askedThem && incoming == null) ...[
           const SizedBox(height: 12),
           Text(
@@ -1435,7 +1495,7 @@ class RoomMenuSheet extends StatelessWidget {
           CupertinoIcons.calendar_badge_plus,
           'Change my availability',
         ),
-      const SheetAction('history', CupertinoIcons.clock, 'Meeting history'),
+      if (session.isHost) const SheetAction('history', CupertinoIcons.clock, 'Meeting history'),
       const SheetAction(
         'people',
         CupertinoIcons.person_2,
@@ -1578,6 +1638,20 @@ class InviteSheet extends StatelessWidget {
 
   Widget _content(BuildContext context) {
     final addresses = session.addresses;
+    final ble = session.bluetooth?.status;
+    final (bleIcon, bleText) = switch (ble) {
+      BleHostStatus.on => (
+        CupertinoIcons.bluetooth,
+        'Bluetooth is on: anyone within about 10 m sees it too, even on another network.',
+      ),
+      BleHostStatus.off => (CupertinoIcons.bluetooth, 'Turn on Bluetooth so people nearby see it without this Wi-Fi.'),
+      BleHostStatus.unauthorized => (
+        CupertinoIcons.bluetooth,
+        'Allow Bluetooth for Call Slot in Settings so people nearby see it without this Wi-Fi.',
+      ),
+      BleHostStatus.starting => (CupertinoIcons.bluetooth, 'Starting Bluetooth…'),
+      BleHostStatus.unsupported || null => (null, null),
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1603,6 +1677,24 @@ class InviteSheet extends StatelessWidget {
           textAlign: TextAlign.center,
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
         ),
+        if (bleText != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: Palette.mint.withValues(alpha: ble == BleHostStatus.on ? 0.08 : 0.04),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Palette.sage.withValues(alpha: ble == BleHostStatus.on ? 0.45 : 0.2)),
+            ),
+            child: Row(
+              children: [
+                Icon(bleIcon, size: 18, color: ble == BleHostStatus.on ? Palette.mint : Palette.sage),
+                const SizedBox(width: 10),
+                Expanded(child: Text(bleText, style: T.callout)),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 22),
         Text(
           'OR JOIN BY ADDRESS',
@@ -1728,8 +1820,10 @@ class _SwapPromptSheetState extends State<SwapPromptSheet> {
     listenable: s,
     builder: (context, _) {
       final st = s.state;
-      final from = st?.entryById(widget.request.fromEntryId);
-      final mine = st?.entryById(widget.request.toEntryId);
+      final req = widget.request;
+      final mine = st?.entryById(req.toEntryId);
+      if (st != null && mine != null && req.takeover) return _takeover(context, st, mine);
+      final from = req.fromEntryId == null ? null : st?.entryById(req.fromEntryId!);
       if (st == null || from == null || mine == null) return const SizedBox(height: 160);
       final w = st.waiting;
       final theirs = w.indexWhere((e) => e.id == from.id) + 1;
@@ -1808,18 +1902,160 @@ class _SwapPromptSheetState extends State<SwapPromptSheet> {
   );
 }
 
+extension on _SwapPromptSheetState {
+  /// Someone outside the full queue asks for my slot.
+  Widget _takeover(BuildContext context, RoomState st, QueueEntry mine) {
+    final req = widget.request;
+    final asker = Member(id: req.fromMemberId, name: req.fromName);
+    final my = st.positionOf(mine.member.id) ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _SwapSpot(member: asker, label: 'OUTSIDE'),
+            const SizedBox(width: 14),
+            Icon(CupertinoIcons.arrow_right_arrow_left, color: Palette.mint, size: 26)
+                .animate(onPlay: (c) => c.repeat(reverse: true))
+                .moveX(begin: -3, end: 3, duration: 900.ms, curve: Curves.easeInOut),
+            const SizedBox(width: 14),
+            _SwapSpot(member: mine.member, position: my, isMe: true),
+          ],
+        ).animate().fadeIn(duration: 300.ms).scaleXY(begin: 0.85, end: 1, curve: Curves.easeOutBack),
+        const SizedBox(height: 18),
+        Text('${req.fromFirstName} wants your slot', textAlign: TextAlign.center, style: T.title),
+        const SizedBox(height: 6),
+        Text(
+          'The queue is full. If you agree, ${req.fromFirstName} takes #$my '
+          '(${fmtMinutes(req.minutes)}) and you leave the queue.',
+          textAlign: TextAlign.center,
+          style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.75)),
+        ),
+        if (req.note.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text('“${req.note}”', textAlign: TextAlign.center, style: T.caption),
+        ],
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Expanded(child: GlassButton(label: 'Keep my slot', expand: true, onTap: () => _answer(false))),
+            const SizedBox(width: 10),
+            Expanded(
+              child: PrimaryButton(
+                label: 'Give it up',
+                icon: CupertinoIcons.person_badge_minus,
+                height: 52,
+                shimmer: false,
+                onTap: () => _answer(true),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _SwapSpot extends StatelessWidget {
-  const _SwapSpot({required this.member, required this.position, this.isMe = false});
+  const _SwapSpot({required this.member, this.position = 0, this.isMe = false, this.label});
   final Member member;
   final int position;
   final bool isMe;
+
+  /// Instead of a position, e.g. for someone not in line.
+  final String? label;
 
   @override
   Widget build(BuildContext context) => Column(
     children: [
       Avatar(member: member, size: 58, ring: isMe),
       const SizedBox(height: 6),
-      Tag(isMe ? 'YOU · #$position' : '#$position', filled: isMe),
+      Tag(label ?? (isMe ? 'YOU · #$position' : '#$position'), filled: isMe),
     ],
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Ask for a slot
+
+/// The queue is full: pick whose slot to ask for.
+class PickSlotSheet extends StatelessWidget {
+  const PickSlotSheet({super.key, required this.session});
+  final RoomSession session;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (context, _) {
+      final st = session.state;
+      if (st == null) return const SizedBox(height: 120);
+      final with_ = st.meetingWith.trim().isEmpty ? st.host.firstName : st.meetingWith.trim();
+      final etas = st.schedule(session.now()).etas;
+      final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+      final waiting = st.waiting;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SheetTitle(
+            'Ask for a slot',
+            '$with_’s time is fully booked. Pick someone in line — if they agree, you take their place.',
+          ),
+          const SizedBox(height: 16),
+          if (waiting.isEmpty)
+            Text('No one is waiting right now.', style: T.callout)
+          else
+            for (var i = 0; i < waiting.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Pressable(
+                  onTap: () => Navigator.of(context).pop(waiting[i]),
+                  pressedScale: 0.97,
+                  child: Container(
+                    height: 62,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      color: Palette.mint.withValues(alpha: 0.06),
+                      border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+                    ),
+                    child: Row(
+                      children: [
+                        Avatar(member: waiting[i].member, size: 40),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                waiting[i].member.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: T.headline,
+                              ),
+                              Text(
+                                [
+                                  '#${i + 1}',
+                                  if (etas[waiting[i].id] != null)
+                                    'around ${fmtTime(session.toLocal(etas[waiting[i].id]!), use24h: use24h)}',
+                                ].join(' · '),
+                                style: T.caption,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Tag(fmtMinutes(waiting[i].minutes)),
+                        const SizedBox(width: 8),
+                        Icon(CupertinoIcons.chevron_right, size: 14, color: Palette.sage.withValues(alpha: 0.6)),
+                      ],
+                    ),
+                  ),
+                ),
+              ).animate(delay: (40 * i).ms).fadeIn(duration: 300.ms).moveY(begin: 12, end: 0),
+        ],
+      );
+    },
   );
 }

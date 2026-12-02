@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show BluetoothLowEnergyState;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -93,7 +94,9 @@ class _HomeScreenState extends State<HomeScreen> {
         current.roomId == room.id &&
         current.status != LinkStatus.ended) {
       // Still cut off? This card knows where the host is now.
-      if (current is ClientSession) current.updateCandidates(room.wsCandidates);
+      if (current is ClientSession) {
+        current.updateCandidates(room.wsCandidates, bluetooth: room.nearby ? room.bluetooth : null);
+      }
       _pushRoom(current, origin);
       return;
     }
@@ -112,6 +115,7 @@ class _HomeScreenState extends State<HomeScreen> {
       name: room.name,
       emoji: room.emoji,
       roomId: room.id,
+      bluetooth: room.nearby ? room.bluetooth : null,
     );
     _pushRoom(s, origin);
   }
@@ -264,7 +268,15 @@ class _HomeScreenState extends State<HomeScreen> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
                 sliver: SliverToBoxAdapter(
-                  child: _Header(ips: _ips, wide: wide, onProfile: _profile),
+                  child: ListenableBuilder(
+                    listenable: app.discovery,
+                    builder: (context, _) => _Header(
+                      ips: _ips,
+                      wide: wide,
+                      onProfile: _profile,
+                      bluetooth: app.discovery.bluetoothOn,
+                    ),
+                  ),
                 ),
               ),
               if (app.session != null)
@@ -328,9 +340,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       if (rooms.isEmpty)
                         SliverToBoxAdapter(
-                          child: _EmptyNearby(error: app.discovery.error),
+                          child: _EmptyNearby(discovery: app.discovery),
                         )
-                      else
+                      else if (!app.discovery.bluetoothOn)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
+                          sliver: SliverToBoxAdapter(child: _BluetoothHint(discovery: app.discovery, compact: true)),
+                        ),
+                      if (rooms.isNotEmpty)
                         SliverPadding(
                           padding: EdgeInsets.symmetric(horizontal: hPad),
                           sliver: SliverGrid(
@@ -482,10 +499,13 @@ class _HomeScreenState extends State<HomeScreen> {
 // -----------------------------------------------------------------------------
 
 class _Header extends StatelessWidget {
-  const _Header({required this.ips, required this.wide, required this.onProfile});
+  const _Header({required this.ips, required this.wide, required this.onProfile, required this.bluetooth});
   final List<String> ips;
   final bool wide;
   final VoidCallback onProfile;
+
+  /// Rooms nearby can be found over Bluetooth.
+  final bool bluetooth;
 
   @override
   Widget build(BuildContext context) {
@@ -524,10 +544,12 @@ class _Header extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        ips.isEmpty
-                            ? 'Not on a local network'
-                            : 'On local network · ${ips.first}',
+                        [
+                          ips.isEmpty ? 'Not on a local network' : 'On local network · ${ips.first}',
+                          bluetooth ? 'Bluetooth on' : 'Bluetooth off',
+                        ].join(' · '),
                         style: T.caption,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -575,8 +597,8 @@ class _ScanningPill extends StatelessWidget {
 }
 
 class _EmptyNearby extends StatelessWidget {
-  const _EmptyNearby({this.error});
-  final String? error;
+  const _EmptyNearby({required this.discovery});
+  final DiscoveryService discovery;
 
   @override
   Widget build(BuildContext context) =>
@@ -592,7 +614,7 @@ class _EmptyNearby extends StatelessWidget {
                     height: 92,
                     highlight: true,
                     child: Icon(
-                      CupertinoIcons.wifi,
+                      discovery.bluetoothOn ? CupertinoIcons.dot_radiowaves_left_right : CupertinoIcons.wifi,
                       size: 38,
                       color: Palette.mint,
                     ),
@@ -601,19 +623,65 @@ class _EmptyNearby extends StatelessWidget {
                 Text('Looking for rooms…', style: T.headline),
                 const SizedBox(height: 6),
                 Text(
-                  error ??
-                      'Rooms that admins create on this Wi-Fi\nshow up here automatically.',
+                  discovery.bluetoothOn
+                      ? 'Rooms show up here as soon as you’re near\nan admin’s device, or on the same Wi-Fi.'
+                      : discovery.error ?? 'Rooms that admins create on this Wi-Fi\nshow up here automatically.',
                   textAlign: TextAlign.center,
                   style: T.body.copyWith(
                     color: Palette.mint.withValues(alpha: 0.6),
                   ),
                 ),
+                if (!discovery.bluetoothOn) ...[
+                  const SizedBox(height: 16),
+                  _BluetoothHint(discovery: discovery),
+                ],
               ],
             ),
           )
           .animate()
           .fadeIn(duration: 700.ms)
           .scaleXY(begin: 0.94, end: 1, curve: Curves.easeOutCubic);
+}
+
+/// Bluetooth is off or not allowed, so rooms nearby can't be seen unless
+/// they're on the same Wi-Fi.
+class _BluetoothHint extends StatelessWidget {
+  const _BluetoothHint({required this.discovery, this.compact = false});
+  final DiscoveryService discovery;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final (text, action) = switch (discovery.bluetoothState) {
+      BluetoothLowEnergyState.unauthorized => ('Allow Bluetooth to see rooms nearby, even off this Wi-Fi.', 'Allow'),
+      BluetoothLowEnergyState.poweredOff => ('Turn on Bluetooth to see rooms nearby, even off this Wi-Fi.', null),
+      _ => (null, null),
+    };
+    if (text == null) return const SizedBox.shrink();
+    return Glass(
+      radius: 20,
+      elevated: false,
+      padding: EdgeInsets.fromLTRB(14, compact ? 8 : 10, action == null ? 14 : 8, compact ? 8 : 10),
+      child: Row(
+        children: [
+          Icon(CupertinoIcons.bluetooth, size: 18, color: Palette.sage),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: T.callout)),
+          if (action != null) ...[
+            const SizedBox(width: 8),
+            GlassButton(
+              label: action,
+              height: 40,
+              onTap: () async {
+                await discovery.openBluetoothSettings();
+                await discovery.retryBluetooth();
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _RoomCard extends StatelessWidget {
@@ -635,6 +703,10 @@ class _RoomCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final info = room.info;
+    // On a narrow phone the distance moves under the name, which would
+    // otherwise be cut down to a few letters.
+    final proximity = isMine || isJoined ? null : room.proximity;
+    final proximityBelow = proximity != null && MediaQuery.sizeOf(context).width < 360;
     return Builder(
           builder: (cardContext) => Pressable(
             onTap: () => onTap(cardContext),
@@ -672,6 +744,16 @@ class _RoomCard extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: T.caption,
                               ),
+                              if (proximityBelow) ...[
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Icon(CupertinoIcons.bluetooth, size: 13, color: Palette.sage),
+                                    const SizedBox(width: 3),
+                                    Text(proximity, style: T.caption.copyWith(color: Palette.sage)),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -679,6 +761,8 @@ class _RoomCard extends StatelessWidget {
                           const Tag('YOURS', filled: true)
                         else if (isJoined)
                           const Tag('JOINED', filled: true)
+                        else if (proximity != null && !proximityBelow)
+                          Tag(proximity.toUpperCase(), icon: CupertinoIcons.bluetooth)
                         else
                           Icon(
                             CupertinoIcons.chevron_right,
@@ -813,6 +897,7 @@ class _YourRooms extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
+    final narrow = MediaQuery.sizeOf(context).width < 360;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -849,12 +934,20 @@ class _YourRooms extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      GlassButton(
-                        label: 'Open',
-                        icon: CupertinoIcons.arrow_right,
-                        height: 42,
-                        onTap: () => onOpen(rooms[i]),
-                      ),
+                      // A narrow phone keeps the room's name readable.
+                      if (narrow)
+                        GlassIconButton(
+                          icon: CupertinoIcons.arrow_right,
+                          size: 42,
+                          onTap: () => onOpen(rooms[i]),
+                        )
+                      else
+                        GlassButton(
+                          label: 'Open',
+                          icon: CupertinoIcons.arrow_right,
+                          height: 42,
+                          onTap: () => onOpen(rooms[i]),
+                        ),
                       const SizedBox(width: 4),
                       GlassIconButton(
                         icon: CupertinoIcons.xmark,

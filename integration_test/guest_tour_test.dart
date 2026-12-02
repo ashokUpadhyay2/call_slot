@@ -51,7 +51,11 @@ void main() {
       advertise: false,
     );
     final bots = [
-      for (final m in const [Member(id: 'bot-ana', name: 'Ana Lopez'), Member(id: 'bot-ben', name: 'Ben Okafor')])
+      for (final m in const [
+        Member(id: 'bot-ana', name: 'Ana Lopez'),
+        Member(id: 'bot-ben', name: 'Ben Okafor'),
+        Member(id: 'bot-cat', name: 'Cat Nguyen'),
+      ])
         ClientSession(self: m, candidates: [wsUri('127.0.0.1', admin.port)], displayName: '', displayEmoji: ''),
     ];
     for (final b in bots) {
@@ -119,6 +123,17 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 1500));
     await capture(t, 'guest_06_swapped');
 
+    // The queue is full; Cat, outside it, asks for the guest's slot. The
+    // guest keeps it.
+    bots[2].send('swap_request', {'id': admin.state.entryOf(me)!.id, 'minutes': 15, 'note': 'Visa letter'});
+    await pumpUntilFound(t, find.text('Cat wants your slot'), timeout: const Duration(seconds: 10));
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await capture(t, 'guest_06b_slot_request');
+    await t.tap(find.text('Keep my slot'));
+    await pumpUntil(t, () => admin.state.swaps.isEmpty, what: 'takeover declined');
+    expect(admin.state.positionOf(me), 2);
+    await pumpFor(t, const Duration(milliseconds: 900));
+
     // The admin meets Ana: no timer anywhere.
     admin.send('start', {'id': admin.state.entryOf('bot-ana')!.id});
     await pumpFor(t, const Duration(milliseconds: 2500));
@@ -148,14 +163,27 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 1200));
     await capture(t, 'guest_12_next_toast');
 
-    // History, no sign-in: Ana's topic is hidden, the guest's own is shown.
-    await t.tap(find.byIcon(CupertinoIcons.clock).first);
-    await pumpUntilFound(t, find.text('Ashok'), timeout: const Duration(seconds: 10));
-    await t.tap(find.text('Ashok').first); // the person filter
-    await pumpFor(t, const Duration(milliseconds: 1000));
+    // Meeting history is the admin's alone: in the room a guest gets no
+    // history button, no meetings timeline, and nothing in the menu.
+    expect(find.byIcon(CupertinoIcons.clock), findsNothing);
+    expect(find.text('TIMELINE'), findsNothing);
+    await t.tap(find.byIcon(CupertinoIcons.ellipsis).first);
+    await pumpFor(t, const Duration(milliseconds: 900));
+    expect(find.text('People in the room'), findsOneWidget);
+    expect(find.text('Meeting history'), findsNothing);
+    await capture(t, 'guest_13_menu');
+    await t.tapAt(const Offset(200, 80)); // dismiss the menu
+    await pumpFor(t, const Duration(milliseconds: 700));
+
+    // From the lobby a guest still has their own meetings, and only theirs.
+    await t.tap(find.byIcon(CupertinoIcons.chevron_back).first);
+    await pumpFor(t, const Duration(milliseconds: 1200));
+    await t.tap(find.byIcon(CupertinoIcons.clock).last);
+    await pumpFor(t, const Duration(milliseconds: 1500));
     expect(find.textContaining('Promo discussion'), findsOneWidget);
     expect(find.textContaining('Q4 roadmap'), findsNothing);
-    await capture(t, 'guest_13_history');
+    expect(find.text('Ana'), findsNothing);
+    await capture(t, 'guest_14_own_history');
 
     for (final b in bots) {
       await b.close();

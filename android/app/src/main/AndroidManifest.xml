@@ -4,6 +4,17 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Bluetooth: seeing rooms nearby without sharing Wi-Fi, and hosting one
+         that people nearby can see and join. Android 12+ asks for "Nearby
+         devices"; older versions need location to scan. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- Keeps a hosted room answering guests while the app is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -36,7 +47,8 @@
         </activity>
         <!-- Runs while the admin hosts a room, so guests can join with the
              app in the background. "connectedDevice": serving guests' devices
-             over the local network (allowed by CHANGE_WIFI_MULTICAST_STATE). -->
+             over the local network and Bluetooth (allowed by
+             CHANGE_WIFI_MULTICAST_STATE / BLUETOOTH_CONNECT). -->
         <service
             android:name=".HostingService"
             android:exported="false"

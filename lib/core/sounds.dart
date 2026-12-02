@@ -12,7 +12,10 @@ enum Sfx {
   started('sounds/started.wav'),
 
   /// A meeting was marked complete.
-  ended('sounds/ended.wav');
+  ended('sounds/ended.wav'),
+
+  /// The admin's available time ran out with people still in the queue.
+  timeUp('sounds/time_up.wav');
 
   const Sfx(this.asset);
   final String asset;

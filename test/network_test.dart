@@ -2,15 +2,77 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show Peripheral, UUID;
 import 'package:call_slot/core/meeting_log.dart';
 import 'package:call_slot/models/member.dart';
 import 'package:call_slot/models/room_event.dart';
+import 'package:call_slot/models/room_state.dart';
 import 'package:call_slot/net/client_session.dart';
 import 'package:call_slot/net/discovery.dart';
+import 'package:call_slot/net/ble/ble_wire.dart';
 import 'package:call_slot/net/host_session.dart';
 import 'package:call_slot/net/net_utils.dart';
+import 'package:call_slot/net/room_link.dart';
 import 'package:call_slot/net/room_session.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// A device seen over Bluetooth, for tests.
+class FakePeripheral implements Peripheral {
+  @override
+  UUID get uuid => UUID.fromString('11111111-2222-3333-4444-555555555555');
+}
+
+/// One end of an in-memory link that carries messages the way Bluetooth
+/// does: deflated, cut into [chunk]-byte packets, and put back together.
+class PipeLink implements RoomLink {
+  PipeLink(this.chunk);
+  final int chunk;
+  late PipeLink other;
+  final BleReassembler _in = BleReassembler();
+  void Function(String)? _onMessage;
+  void Function()? _onDone;
+  bool closed = false;
+  int packets = 0;
+
+  static (PipeLink, PipeLink) pair(int chunk) {
+    final a = PipeLink(chunk);
+    final b = PipeLink(chunk);
+    a.other = b;
+    b.other = a;
+    return (a, b);
+  }
+
+  @override
+  RoomTransport get transport => RoomTransport.bluetooth;
+
+  @override
+  void listen(void Function(String message) onMessage, {required void Function() onDone}) {
+    _onMessage = onMessage;
+    _onDone = onDone;
+  }
+
+  @override
+  void send(String message) {
+    if (closed) return;
+    for (final p in bleFrames(message, chunk)) {
+      expect(p.length, lessThanOrEqualTo(chunk));
+      packets++;
+      scheduleMicrotask(() {
+        if (other.closed) return;
+        final m = other._in.add(p);
+        if (m != null) other._onMessage?.call(m);
+      });
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (closed) return;
+    closed = true;
+    _onDone?.call();
+    if (!other.closed) await other.close();
+  }
+}
 
 Future<void> until(bool Function() condition, {Duration timeout = const Duration(seconds: 5)}) async {
   final end = DateTime.now().add(timeout);
@@ -79,14 +141,16 @@ void main() {
     await until(() => guestEvents.any((e) => e.kind == 'next' && e.targetId == 'ana'));
     expect(log.records.single.next, 'Next week');
 
-    // Ben finishes too, then each guest asks for history.
+    // Ben finishes too. Meeting history stays on the admin's device: a guest
+    // who asks for it is turned away and sent nothing.
     h.send('start', {'id': h.state.upNext!.id});
     h.send('finish', {'id': h.state.active!.id});
-    final forAna = await c.fetchHistory();
-    expect(forAna.map((r) => r.guestName), ['Ben', 'Ana']);
-    expect(forAna.firstWhere((r) => r.guestId == 'ana').note, 'Promo');
-    expect(forAna.firstWhere((r) => r.guestId == 'ben').note, isEmpty); // not Ana's to see
-    expect((await h.fetchHistory()).firstWhere((r) => r.guestId == 'ben').note, 'Private');
+    expect(log.records.map((r) => r.guestName), ['Ben', 'Ana']);
+    expect(log.records.firstWhere((r) => r.guestId == 'ben').note, 'Private');
+    final before = guestEvents.where((e) => e.isError).length;
+    c.send('get_history');
+    await until(() => guestEvents.where((e) => e.isError).length > before);
+    expect(guestEvents.where((e) => e.isError).last.title, 'Only the admin can see meeting history.');
 
     // Host ends the room — guests are told.
     await h.close();
@@ -215,6 +279,138 @@ void main() {
       expect(c.address, newAddress);
     } finally {
       await c.close();
+      await h.close();
+    }
+  });
+
+  test('a guest off the network joins over Bluetooth after Wi-Fi gets a head start', () async {
+    final h = await HostSession.create(self: host, name: 'Corridor', availableMinutes: 30, advertise: false);
+    PipeLink? hostEnd;
+    ClientSession.debugDialBluetooth = (p) async {
+      expect(p.uuid, FakePeripheral().uuid);
+      final (guestEnd, toHost) = PipeLink.pair(20); // the smallest Bluetooth packet
+      hostEnd = toHost;
+      h.debugAttach(toHost);
+      return guestEnd;
+    };
+    final c = ClientSession(
+      self: ana,
+      candidates: [wsUri('10.255.255.1', h.port)], // a network this guest isn't on
+      bluetooth: FakePeripheral(),
+      displayName: 'Corridor',
+      displayEmoji: '☕️',
+    );
+    try {
+      final started = DateTime.now();
+      unawaited(c.connect());
+      await until(() => c.status == LinkStatus.live, timeout: const Duration(seconds: 10));
+      // Wi-Fi was tried first and given its head start.
+      expect(DateTime.now().difference(started), greaterThan(const Duration(milliseconds: 1400)));
+      expect(c.transport, RoomTransport.bluetooth);
+      expect(c.state!.name, 'Corridor');
+
+      c.send('join', {'minutes': 25, 'note': 'Over Bluetooth'});
+      await until(() => (h.state.waiting.length) == 1);
+      expect(h.state.waiting.single.note, 'Over Bluetooth');
+      await until(() => c.state?.waiting.length == 1);
+      expect(hostEnd!.packets, greaterThan(5)); // the room state took several packets
+
+      // The admin's actions reach the guest over the same link.
+      h.send('start', {'id': h.state.waiting.single.id});
+      h.send('finish', {'id': h.state.active!.id});
+      await until(() => c.state?.completed.length == 1);
+      expect(c.state!.completed.single.member.name, 'Ana');
+    } finally {
+      ClientSession.debugDialBluetooth = null;
+      await c.close();
+      await h.close();
+    }
+  });
+
+  test('everyone in the queue hears when the available time runs out', () async {
+    final now = DateTime.now();
+    final opened = now.subtract(const Duration(minutes: 15));
+    // A room that opened earlier (restored, so its start may be in the past):
+    // Ana is in her meeting, Ben is waiting, and the 15 minutes end in 2 s.
+    final h = await HostSession.create(
+      self: host,
+      restore: RoomState(
+        id: 'late',
+        name: 'Late',
+        emoji: '☕️',
+        meetingWith: 'Priya',
+        host: host,
+        createdAt: opened,
+        availableFrom: opened.add(const Duration(seconds: 2)),
+        availableMinutes: 15,
+        queue: [
+          QueueEntry(
+            id: 'e1',
+            member: ana,
+            minutes: 10,
+            createdAt: opened,
+            status: EntryStatus.active,
+            startedAt: now.subtract(const Duration(minutes: 5)),
+          ),
+          QueueEntry(id: 'e2', member: ben, minutes: 5, createdAt: opened),
+        ],
+      ),
+      advertise: false,
+    );
+    final c = guest(ana, [wsUri('127.0.0.1', h.port)]);
+    final c2 = guest(ben, [wsUri('127.0.0.1', h.port)]);
+    final hostEvents = <RoomEvent>[];
+    final anaEvents = <RoomEvent>[];
+    final benEvents = <RoomEvent>[];
+    h.events.listen(hostEvents.add);
+    c.events.listen(anaEvents.add);
+    c2.events.listen(benEvents.add);
+    try {
+      unawaited(c.connect());
+      unawaited(c2.connect());
+      await until(() => c.status == LinkStatus.live && c2.status == LinkStatus.live);
+      expect(hostEvents.where((e) => e.kind == 'time_up'), isEmpty);
+
+      await until(() => anaEvents.any((e) => e.kind == 'time_up'), timeout: const Duration(seconds: 6));
+      final e = anaEvents.firstWhere((e) => e.kind == 'time_up');
+      expect(e.title, 'Priya’s available time is over');
+      expect(e.subtitle, 'Ana’s meeting is still going · 1 still waiting');
+      await until(() => benEvents.any((e) => e.kind == 'time_up'));
+      expect(hostEvents.where((e) => e.kind == 'time_up'), hasLength(1));
+      await Future<void>.delayed(const Duration(milliseconds: 4500)); // past another host tick
+      expect(hostEvents.where((e) => e.kind == 'time_up'), hasLength(1)); // only once
+    } finally {
+      await c.close();
+      await c2.close();
+      await h.close();
+    }
+  });
+
+  test('a guest outside a full queue takes over a slot over the network', () async {
+    final h = await HostSession.create(self: host, name: 'Full', availableMinutes: 20, advertise: false);
+    final a = guest(ana, [wsUri('127.0.0.1', h.port)]);
+    final b = guest(ben, [wsUri('127.0.0.1', h.port)]);
+    final benEvents = <RoomEvent>[];
+    b.events.listen(benEvents.add);
+    try {
+      unawaited(a.connect());
+      unawaited(b.connect());
+      await until(() => a.status == LinkStatus.live && b.status == LinkStatus.live);
+      a.send('join', {'minutes': 20});
+      await until(() => b.state?.isFull(b.now()) ?? false);
+      // Ben is outside the full queue and asks Ana for her slot.
+      b.send('swap_request', {'id': b.state!.entryOf('ana')!.id, 'minutes': 15, 'note': 'Quick one'});
+      await until(() => a.state?.swapsTo('ana').isNotEmpty ?? false);
+      final req = a.state!.swapsTo('ana').single;
+      expect((req.takeover, req.fromName, req.minutes), (true, 'Ben', 15));
+      a.send('swap_respond', {'id': req.id, 'accept': true});
+      await until(() => b.state?.entryOf('ben') != null);
+      expect(b.state!.entryOf('ana'), isNull);
+      expect(b.state!.entryOf('ben')!.note, 'Quick one');
+      await until(() => benEvents.any((e) => e.kind == 'swapped_in' && e.targetId == 'ben'));
+    } finally {
+      await a.close();
+      await b.close();
       await h.close();
     }
   });

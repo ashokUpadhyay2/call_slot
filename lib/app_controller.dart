@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show Peripheral;
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -311,6 +312,7 @@ class AppController extends ChangeNotifier {
     required String name,
     required String emoji,
     String? roomId,
+    Peripheral? bluetooth,
   }) {
     final current = _session;
     if (current is ClientSession &&
@@ -327,6 +329,7 @@ class AppController extends ChangeNotifier {
       displayName: name,
       displayEmoji: emoji,
       roomId: roomId,
+      bluetooth: bluetooth,
     );
     _attach(session);
     session.connect();
@@ -381,15 +384,17 @@ class AppController extends ChangeNotifier {
   }
 
   /// When the room we're in shows up at a new address (the host changed
-  /// networks), hand it to the connection so it can reconnect there.
+  /// networks) or nearby over Bluetooth, hand that to the connection so it
+  /// can reconnect there.
   void _followRoom() {
     final s = _session;
     if (s is! ClientSession) return;
     final id = s.roomId;
     if (id == null) return;
     final room = discovery.roomById(id);
-    if (room == null || room.lastGoodHost == null || room.port <= 0) return;
-    s.updateCandidates(room.wsCandidates);
+    if (room == null || room.port <= 0) return;
+    if (!room.onNetwork && !room.nearby) return;
+    s.updateCandidates(room.onNetwork ? room.wsCandidates : const [], bluetooth: room.nearby ? room.bluetooth : null);
   }
 
   Future<void> discardResumable() async {

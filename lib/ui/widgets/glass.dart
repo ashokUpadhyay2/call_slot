@@ -22,17 +22,25 @@ class NoGlassBlur extends InheritedWidget {
   bool updateShouldNotify(NoGlassBlur oldWidget) => false;
 }
 
-/// Loads the refraction shader once at startup. Without it (no Impeller, e.g.
-/// older Android devices or tests) glass is simply clear, without bending.
+/// Loads the glass shaders once at startup. Without them (e.g. in some
+/// tests) glass is simply clear, without bending.
 abstract final class LiquidGlassShader {
-  static ui.FragmentProgram? _program;
+  /// Bends the page background's image, for glass resting on the page.
+  static ui.FragmentProgram? _bend;
 
-  static bool get ready => _program != null;
+  /// The light gathering in the rim, for [Glass.floating] glass.
+  static ui.FragmentProgram? _glow;
+
+  static bool get ready => _bend != null && _glow != null;
 
   static Future<void> load() async {
-    if (!ui.ImageFilter.isShaderFilterSupported) return;
     try {
-      _program = await ui.FragmentProgram.fromAsset('shaders/liquid_glass.frag');
+      final programs = await Future.wait([
+        ui.FragmentProgram.fromAsset('shaders/liquid_glass_paint.frag'),
+        ui.FragmentProgram.fromAsset('shaders/liquid_glass_glow.frag'),
+      ]);
+      _bend = programs[0];
+      _glow = programs[1];
     } catch (e) {
       debugPrint('CallSlot: glass shader unavailable ($e)');
     }
@@ -43,10 +51,13 @@ abstract final class LiquidGlassShader {
 /// unblurred, bending like thick glass toward the rim, under a crisp specular
 /// edge that catches the light at the top-left.
 ///
-/// The bending is a fragment shader run on the real backdrop (Impeller). Glass
-/// resting on the page shares one backdrop capture per [BackdropGroup];
-/// [floating] glass (a dock over a scrolling list) takes its own, so it bends
-/// the content passing under it.
+/// Glass resting on the page has only the app background behind it, so it
+/// bends the background's current image ([LiquidBackdropImage]) in its rim:
+/// ordinary painting, cheap on a phone. Reading the screen back to bend it
+/// (a backdrop filter) costs a phone's GPU several milliseconds a pane.
+/// [floating] glass (a dock over a scrolling list) has to read it back once,
+/// to frost what passes under it; bending frosted content shows nothing, so
+/// it adds just the light gathering in its rim.
 class Glass extends StatelessWidget {
   const Glass({
     super.key,
@@ -65,9 +76,8 @@ class Glass extends StatelessWidget {
   final Widget? child;
   final double radius;
 
-  /// Zero turns the see-through backdrop off (the glass only tints). Other
-  /// values only matter where refraction isn't available and [floating] glass
-  /// falls back to a blur of this sigma.
+  /// Zero turns the see-through backdrop off (the glass only tints). For
+  /// [floating] glass it also sets how strongly what's behind is frosted.
   final double blur;
   final EdgeInsetsGeometry? padding;
 
@@ -120,40 +130,45 @@ class Glass extends StatelessWidget {
 
     Widget surface = content;
     if (blur > 0 && !NoGlassBlur.of(context)) {
-      final Widget? backdrop;
-      if (LiquidGlassShader.ready) {
-        backdrop = _Refraction(
+      if (floating) {
+        // Over text and cards, fully clear glass is unreadable (iOS frosts
+        // its bars too): a light blur, under the rim's light.
+        final backdrop = _Refraction(
           radius: radius,
-          dpr: MediaQuery.devicePixelRatioOf(context),
-          groupKey: floating ? null : BackdropGroup.of(context)?.backdropKey,
+          floating: true,
+          blur: blur * (LiquidGlassShader.ready ? 0.3 : 0.5),
         );
-        if (floating) {
-          // Over text and cards, fully clear glass is unreadable (iOS frosts
-          // its bars too): a light blur first, then the bend reads that.
-          surface = BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: blur * 0.3, sigmaY: blur * 0.3),
-            child: Stack(fit: StackFit.passthrough, children: [Positioned.fill(child: backdrop), content]),
-          );
-          return _frame(surface, br);
-        }
-      } else if (floating) {
-        backdrop = null;
-        surface = BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: blur * 0.5, sigmaY: blur * 0.5), child: content);
-      } else {
-        backdrop = const _SeeThrough(frost: 0);
-      }
-      if (backdrop != null) {
         surface = Stack(
           fit: StackFit.passthrough,
-          children: [Positioned.fill(child: backdrop), content],
+          children: [
+            Positioned.fill(child: backdrop),
+            content,
+          ],
+        );
+      } else if (LiquidGlassShader.ready) {
+        // Beneath the pane's shadow, which falls under the pane too: it then
+        // dims the bent rim just as it dims the rest of the pane.
+        return _frame(
+          content,
+          br,
+          under: _Refraction(radius: radius, floating: false),
+        );
+      } else {
+        surface = Stack(
+          fit: StackFit.passthrough,
+          children: [
+            const Positioned.fill(child: _SeeThrough(frost: 0)),
+            content,
+          ],
         );
       }
     }
     return _frame(surface, br);
   }
 
-  /// Clips the pane to its shape and adds its shadow and size.
-  Widget _frame(Widget surface, BorderRadius br) {
+  /// Clips the pane to its shape and adds its shadow and size, with [under]
+  /// (the bent rim) beneath it all.
+  Widget _frame(Widget surface, BorderRadius br, {Widget? under}) {
     Widget glass = ClipRRect(borderRadius: br, child: surface);
     if (elevated || highlight) {
       glass = DecoratedBox(
@@ -174,6 +189,7 @@ class Glass extends StatelessWidget {
         child: glass,
       );
     }
+    if (under != null) glass = Stack(fit: StackFit.passthrough, children: [Positioned.fill(child: under), glass]);
     if (width != null || height != null) glass = SizedBox(width: width, height: height, child: glass);
     return glass;
   }
@@ -269,31 +285,41 @@ class GlassRimPainter extends CustomPainter {
 // -----------------------------------------------------------------------------
 // Refraction
 
-/// Bends the backdrop behind this box with [LiquidGlassShader].
+/// The glass behind a [Glass] pane's content: on the page, the background
+/// bent in the rim; floating, a frosting blur with the rim's light on top.
 ///
-/// The shader works in screen pixels, so this paints in its own layer and
-/// refreshes where it is while scrolled (at the scroll's rate) and on the
-/// ambient clock (to follow entrance animations).
+/// The bend depends on where the pane is on screen, so this paints in its
+/// own layer and refreshes while scrolled (at the scroll's rate) and on the
+/// ambient clock (with the moving background and entrance animations).
 class _Refraction extends LeafRenderObjectWidget {
-  const _Refraction({required this.radius, required this.dpr, this.groupKey});
+  const _Refraction({
+    required this.radius,
+    required this.floating,
+    this.blur = 0,
+  });
   final double radius;
-  final double dpr;
-  final BackdropKey? groupKey;
+  final bool floating;
+
+  /// [floating]: the frosting blur's sigma.
+  final double blur;
 
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderRefraction(
-        radius: radius,
-        dpr: dpr,
-        groupKey: groupKey,
-        scrolls: _scrollPositions(context),
-      );
+    radius: radius,
+    floating: floating,
+    blur: blur,
+    scrolls: _scrollPositions(context),
+  );
 
   @override
-  void updateRenderObject(BuildContext context, _RenderRefraction renderObject) {
+  void updateRenderObject(
+    BuildContext context,
+    _RenderRefraction renderObject,
+  ) {
     renderObject
       ..radius = radius
-      ..dpr = dpr
-      ..groupKey = groupKey
+      ..floating = floating
+      ..blur = blur
       ..scrolls = _scrollPositions(context);
   }
 }
@@ -301,13 +327,13 @@ class _Refraction extends LeafRenderObjectWidget {
 class _RenderRefraction extends RenderBox {
   _RenderRefraction({
     required double radius,
-    required double dpr,
-    required BackdropKey? groupKey,
+    required bool floating,
+    required double blur,
     required List<ScrollPosition> scrolls,
-  })  : _radius = radius,
-        _dpr = dpr,
-        _groupKey = groupKey,
-        _scrolls = scrolls;
+  }) : _radius = radius,
+       _floating = floating,
+       _blur = blur,
+       _scrolls = scrolls;
 
   double _radius;
   set radius(double v) {
@@ -316,17 +342,18 @@ class _RenderRefraction extends RenderBox {
     markNeedsPaint();
   }
 
-  double _dpr;
-  set dpr(double v) {
-    if (v == _dpr) return;
-    _dpr = v;
+  bool _floating;
+  set floating(bool v) {
+    if (v == _floating) return;
+    _floating = v;
+    markNeedsCompositingBitsUpdate();
     markNeedsPaint();
   }
 
-  BackdropKey? _groupKey;
-  set groupKey(BackdropKey? v) {
-    if (v == _groupKey) return;
-    _groupKey = v;
+  double _blur;
+  set blur(double v) {
+    if (v == _blur) return;
+    _blur = v;
     markNeedsPaint();
   }
 
@@ -374,14 +401,16 @@ class _RenderRefraction extends RenderBox {
   }
 
   /// This box's own layer belongs to the framework (it's a repaint boundary);
-  /// the filter goes in a layer of its own inside it.
-  final LayerHandle<BackdropFilterLayer> _filter = LayerHandle<BackdropFilterLayer>();
+  /// the blur goes in a layer of its own inside it.
+  final LayerHandle<BackdropFilterLayer> _filter =
+      LayerHandle<BackdropFilterLayer>();
 
   @override
   bool get isRepaintBoundary => true;
 
+  /// Only the blur needs a layer of its own.
   @override
-  bool get alwaysNeedsCompositing => true;
+  bool get alwaysNeedsCompositing => _floating;
 
   @override
   bool get sizedByParent => true;
@@ -389,43 +418,120 @@ class _RenderRefraction extends RenderBox {
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
 
-  /// Inside something fading (an entrance, a page transition) the glass is
-  /// drawn offscreen, where the shader's screen coordinates don't line up and
-  /// it would bend the wrong part of the screen. Clear glass then just shows
-  /// what's behind it until the fade is done.
-  bool get _fading {
-    for (var node = parent; node != null; node = node.parent) {
-      if (node is RenderOpacity && node.opacity < 1) return true;
-      if (node is RenderAnimatedOpacity && node.opacity.value < 1) return true;
-    }
-    return false;
-  }
-
   @override
   void paint(PaintingContext context, Offset offset) {
-    final program = LiquidGlassShader._program;
-    if (program == null || size.isEmpty || _fading) return;
-    final global = MatrixUtils.transformRect(getTransformTo(null), offset & size);
-    if (global.isEmpty || !global.isFinite) return;
+    if (size.isEmpty) return;
+    if (_floating) {
+      final layer = _filter.layer ??= BackdropFilterLayer();
+      layer.filter = ui.ImageFilter.blur(sigmaX: _blur, sigmaY: _blur);
+      context.pushLayer(layer, (_, _) {}, offset);
+      _paintGlow(context.canvas, offset);
+      return;
+    }
+    _paintRim(context.canvas, offset);
+  }
+
+  /// Where the pane is on screen, and how far in from its edge it curves.
+  ({Rect global, double radius, double bevel})? _geometry() {
+    final global = MatrixUtils.transformRect(
+      getTransformTo(null),
+      Offset.zero & size,
+    );
+    if (global.isEmpty || !global.isFinite) return null;
+    final radius = _radius.clamp(0.0, size.shortestSide / 2);
     final scale = global.width / size.width;
-    final d = _dpr;
-    final radius = _radius.clamp(0.0, size.shortestSide / 2) * scale;
-    // How far in from the edge the pane curves, and how hard light bends there.
-    final bevel = min(min(radius * 0.95 + 6, size.shortestSide * 0.42 * scale), 28.0 * scale);
+    return (
+      global: global,
+      radius: radius,
+      bevel: min(
+        min(radius * 0.95 + 6 / scale, size.shortestSide * 0.42),
+        28.0,
+      ),
+    );
+  }
+
+  /// The whole pane as one rounded rectangle, which the renderer draws
+  /// directly; the shaders leave the middle clear after one quick check. (A
+  /// ring-shaped path would be re-triangulated every frame.)
+  void _drawPane(Canvas canvas, Offset offset, double radius, Paint paint) =>
+      canvas
+        ..save()
+        ..translate(offset.dx, offset.dy)
+        ..drawRRect(
+          RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)),
+          paint,
+        )
+        ..restore();
+
+  /// Glass on the page: bends the page background's current image in the
+  /// bevel ring, the only part of the pane where anything bends. The middle
+  /// is left clear, so the real background (droplets and all) shows there.
+  void _paintRim(Canvas canvas, Offset offset) {
+    final program = LiquidGlassShader._bend;
+    final image = LiquidBackdropImage.image;
+    final g = _geometry();
+    if (program == null || image == null || g == null) return;
+    final screen = LiquidBackdropImage.screen;
     final shader = program.fragmentShader()
-      ..setFloat(2, global.left * d)
-      ..setFloat(3, global.top * d)
-      ..setFloat(4, global.width * d)
-      ..setFloat(5, global.height * d)
-      ..setFloat(6, radius * d)
-      ..setFloat(7, bevel * d)
-      ..setFloat(8, bevel * 0.5 * d)
-      ..setFloat(9, 0.05);
-    final layer = _filter.layer ??= BackdropFilterLayer();
-    layer
-      ..filter = ui.ImageFilter.shader(shader)
-      ..backdropKey = _groupKey;
-    context.pushLayer(layer, (_, _) {}, offset);
+      ..setFloat(0, size.width)
+      ..setFloat(1, size.height)
+      ..setFloat(2, g.radius)
+      ..setFloat(3, g.bevel)
+      ..setFloat(4, g.bevel * 0.5) // how hard light bends at the very edge
+      ..setFloat(5, 0.05) // colour dispersion
+      ..setFloat(6, g.global.width / size.width)
+      ..setFloat(7, g.global.height / size.height)
+      ..setFloat(8, g.global.left)
+      ..setFloat(9, g.global.top)
+      ..setFloat(10, screen.width)
+      ..setFloat(11, screen.height)
+      ..setFloat(12, image.width.toDouble())
+      ..setFloat(13, image.height.toDouble())
+      ..setFloat(14, 1 / ui.PlatformDispatcher.instance.implicitView!.devicePixelRatio)
+      ..setImageSampler(0, image);
+    // The droplets passing behind, where the page draws them this frame.
+    var i = 15;
+    for (final (:c, :r, :fade) in liquidDrops(screen, AmbientClock.instance.backdrop, aboveVignette: true)) {
+      shader
+        ..setFloat(i++, c.dx)
+        ..setFloat(i++, c.dy)
+        ..setFloat(i++, r)
+        ..setFloat(i++, fade);
+    }
+    final style = liquidDropStyle;
+    for (final color in [style.glint, style.rim]) {
+      shader
+        ..setFloat(i++, color.r)
+        ..setFloat(i++, color.g)
+        ..setFloat(i++, color.b)
+        ..setFloat(i++, 0);
+    }
+    shader
+      ..setFloat(i++, style.bright)
+      ..setFloat(i++, style.dim);
+    _drawPane(canvas, offset, g.radius, Paint()..shader = shader);
+    shader.dispose();
+  }
+
+  /// Floating glass: the light gathering in the rim, added over the frosting.
+  void _paintGlow(Canvas canvas, Offset offset) {
+    final program = LiquidGlassShader._glow;
+    final g = _geometry();
+    if (program == null || g == null) return;
+    final shader = program.fragmentShader()
+      ..setFloat(0, size.width)
+      ..setFloat(1, size.height)
+      ..setFloat(2, g.radius)
+      ..setFloat(3, g.bevel);
+    _drawPane(
+      canvas,
+      offset,
+      g.radius,
+      Paint()
+        ..shader = shader
+        ..blendMode = BlendMode.plus,
+    );
+    shader.dispose();
   }
 }
 

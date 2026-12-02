@@ -90,6 +90,10 @@ class QueueEntry {
 
 /// A guest asking another guest to trade places in the queue. Takes effect
 /// only once the other guest accepts.
+///
+/// Usually both are in line and swap positions. When the queue is full, a
+/// guest who isn't in it can ask for someone's slot instead (a [takeover]):
+/// if they agree, the asker takes that place and they leave the queue.
 class SwapRequest {
   const SwapRequest({
     required this.id,
@@ -98,31 +102,56 @@ class SwapRequest {
     required this.fromMemberId,
     required this.toMemberId,
     required this.createdAt,
+    this.fromName = '',
+    this.minutes = 0,
+    this.note = '',
   });
 
   final String id;
-  final String fromEntryId;
+
+  /// The asker's own slot; null when they aren't in the queue.
+  final String? fromEntryId;
   final String toEntryId;
   final String fromMemberId;
   final String toMemberId;
   final DateTime createdAt;
 
+  /// Takeovers only: who is asking, how long they need, and what about. (They
+  /// have no queue entry to read these from.)
+  final String fromName;
+  final int minutes;
+  final String note;
+
+  /// Someone outside the queue wants this slot for themselves.
+  bool get takeover => fromEntryId == null;
+
+  String get fromFirstName {
+    final parts = fromName.trim().split(RegExp(r'\s+'));
+    return parts.isEmpty || parts.first.isEmpty ? 'Someone' : parts.first;
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
-        'fe': fromEntryId,
+        'fe': ?fromEntryId,
         'te': toEntryId,
         'fm': fromMemberId,
         'tm': toMemberId,
         'c': createdAt.millisecondsSinceEpoch,
+        if (fromName.isNotEmpty) 'fn': fromName,
+        if (minutes > 0) 'min': minutes,
+        if (note.isNotEmpty) 'note': note,
       };
 
   factory SwapRequest.fromJson(Map<String, dynamic> j) => SwapRequest(
         id: j['id'] as String,
-        fromEntryId: j['fe'] as String,
+        fromEntryId: j['fe'] as String?,
         toEntryId: j['te'] as String,
         fromMemberId: j['fm'] as String,
         toMemberId: j['tm'] as String,
         createdAt: _dt(j['c'])!,
+        fromName: (j['fn'] as String?) ?? '',
+        minutes: (j['min'] as num?)?.toInt() ?? 0,
+        note: (j['note'] as String?) ?? '',
       );
 }
 

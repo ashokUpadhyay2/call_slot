@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+import 'permission_gate.dart';
+
 /// What a notification is about. Each kind has its own id, so a newer one
 /// replaces an older one of the same kind instead of piling up.
 enum Alert {
@@ -22,6 +24,10 @@ enum Alert {
 
   /// The admin's room pauses while their app is in the background.
   hosting(6),
+
+  /// The admin's available time is over (shown live, and scheduled ahead
+  /// for when the app may be suspended).
+  timeUp(7),
 
   /// Scheduled while the app is in the background: your turn is close.
   headsUp(9);
@@ -79,12 +85,14 @@ class Notifier {
     if (!_ready || _asked) return;
     _asked = true;
     try {
-      await _plugin
-          .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()
-          ?.requestPermissions(alert: true, sound: true);
-      await _plugin
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-          ?.requestNotificationsPermission();
+      await PermissionGate.run(() async {
+        await _plugin
+            .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()
+            ?.requestPermissions(alert: true, sound: true);
+        await _plugin
+            .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+            ?.requestNotificationsPermission();
+      });
     } catch (e) {
       debugPrint('CallSlot: notification permission request failed ($e)');
     }
@@ -100,11 +108,14 @@ class Notifier {
   }
 
   /// One "your turn is close" reminder at [at], replacing any earlier one.
-  Future<void> scheduleHeadsUp(DateTime at, String title, String body) async {
+  Future<void> scheduleHeadsUp(DateTime at, String title, String body) => schedule(Alert.headsUp, at, title, body);
+
+  /// A notification of [kind] at [at], replacing any earlier one of that kind.
+  Future<void> schedule(Alert kind, DateTime at, String title, String body) async {
     if (!_ready) return;
     try {
       await _plugin.zonedSchedule(
-        id: Alert.headsUp.id,
+        id: kind.id,
         scheduledDate: tz.TZDateTime.from(at.toUtc(), tz.UTC),
         notificationDetails: _details,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -114,6 +125,14 @@ class Notifier {
     } catch (e) {
       debugPrint('CallSlot: couldn’t schedule a reminder ($e)');
     }
+  }
+
+  /// Withdraws a notification of [kind], shown or scheduled.
+  Future<void> cancel(Alert kind) async {
+    if (!_ready) return;
+    try {
+      await _plugin.cancel(id: kind.id);
+    } catch (_) {}
   }
 
   /// Back in the app: drop the reminder, and anything already showing.

@@ -14,12 +14,15 @@ import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
+import 'ble/ble_host.dart';
 import 'discovery.dart' show fetchRoomInfo;
 import 'net_utils.dart';
+import 'room_link.dart';
 import 'room_session.dart';
 
 /// Runs the room: a small HTTP + WebSocket server on the local network,
-/// advertised over Bonjour / mDNS so teammates on the same Wi-Fi find it.
+/// advertised over Bonjour / mDNS so teammates on the same Wi-Fi find it,
+/// and the same room over Bluetooth for anyone nearby (see [BleRoomHost]).
 ///
 /// Only connections from private/local addresses are accepted. The device
 /// hosting a room is the admin's: it alone can start and complete meetings.
@@ -46,13 +49,20 @@ class HostSession extends RoomSession {
   BonsoirBroadcast? _broadcast;
   Timer? _netTimer;
 
+  /// Fires when the admin's available time runs out.
+  Timer? _timeUpTimer;
+
+  /// The room over Bluetooth, while advertising.
+  BleRoomHost? _ble;
+  BleRoomHost? get bluetooth => _ble;
+
   /// `addresses@port` last published in the Bonjour record.
   String? _announced;
 
   /// Serialises Bonjour re-announcements.
   Future<void> _broadcastOp = Future.value();
   Future<void>? _rebinding;
-  final Map<WebSocket, Member?> _clients = {};
+  final Map<RoomLink, Member?> _clients = {};
   final StreamController<RoomEvent> _events = StreamController.broadcast();
   LinkStatus _status = LinkStatus.connecting;
   bool _closed = false;
@@ -76,6 +86,9 @@ class HostSession extends RoomSession {
     bool advertise = true,
   }) async {
     final now = DateTime.now();
+    if (restore == null && availableFrom != null && availableFrom.isBefore(now.subtract(RoomEngine.startGrace))) {
+      throw ArgumentError('That start time has already passed.');
+    }
     final initial = restore?.copyWith(host: self) ??
         RoomState(
           id: newId(),
@@ -87,7 +100,7 @@ class HostSession extends RoomSession {
           availableFrom: availableFrom ?? now,
           availableMinutes: availableMinutes,
         );
-    final session = HostSession._(RoomEngine(initial), self, onPersist, advertise, log);
+    final session = HostSession._(RoomEngine(initial, now: now), self, onPersist, advertise, log);
     await session._start();
     return session;
   }
@@ -119,10 +132,20 @@ class HostSession extends RoomSession {
       } catch (_) {}
       // So guests can still join with the app in the background.
       await BackgroundHosting.start(state.name);
+      // Guests within Bluetooth range find the room even off this network.
+      final ble = BleRoomHost(info: _info, onLink: _attach);
+      _ble = ble;
+      ble.addListener(notifyListeners);
+      unawaited(ble.start());
     }
     // Switching Wi-Fi doesn't restart the room, so keep the addresses we hand
     // out (Invite sheet, Bonjour record) in step with the current network.
-    _netTimer = Timer.periodic(const Duration(seconds: 4), (_) => _checkNetwork());
+    // The same tick backs up the timer that says when time is up.
+    _netTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      unawaited(_checkNetwork());
+      _checkTime();
+    });
+    _armTimeUp();
     _status = LinkStatus.live;
     _persist();
     notifyListeners();
@@ -244,6 +267,10 @@ class HostSession extends RoomSession {
         }
       });
 
+  /// Connects a guest the way Bluetooth does (tests only).
+  @visibleForTesting
+  void debugAttach(RoomLink link) => _attach(link);
+
   /// Simulates the OS taking the listening socket away (tests only).
   @visibleForTesting
   Future<void> debugDropListener() async => _server?.close();
@@ -268,7 +295,7 @@ class HostSession extends RoomSession {
     try {
       switch (req.uri.path) {
         case '/ws' when WebSocketTransformer.isUpgradeRequest(req):
-          _attach(await WebSocketTransformer.upgrade(req));
+          _attach(WebSocketLink(await WebSocketTransformer.upgrade(req)));
         case '/info':
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode(_info()));
@@ -282,23 +309,16 @@ class HostSession extends RoomSession {
     }
   }
 
-  void _attach(WebSocket ws) {
+  void _attach(RoomLink link) {
     if (_closed) {
-      ws.close();
+      unawaited(link.close());
       return;
     }
-    ws.pingInterval = const Duration(seconds: 4);
-    _clients[ws] = null;
-    ws.listen(
-      (data) => _onClientMessage(ws, data),
-      onDone: () => _drop(ws),
-      onError: (_) => _drop(ws),
-      cancelOnError: true,
-    );
+    _clients[link] = null;
+    link.listen((data) => _onClientMessage(link, data), onDone: () => _drop(link));
   }
 
-  void _onClientMessage(WebSocket ws, dynamic data) {
-    if (data is! String) return;
+  void _onClientMessage(RoomLink ws, String data) {
     final Map<String, dynamic> msg;
     try {
       msg = Map<String, dynamic>.from(jsonDecode(data) as Map);
@@ -338,34 +358,19 @@ class HostSession extends RoomSession {
     final member = _clients[ws];
     if (member == null) return; // Must say hello first.
     if (msg['t'] == 'get_history') {
-      _safeAdd(ws, jsonEncode({
-        't': 'history',
-        'items': [for (final r in _historyFor(member.id)) r.toJson()],
-      }));
+      // Meeting history is the admin's alone; no guest is ever sent it.
+      _safeAdd(ws, jsonEncode({'t': 'error', 'message': 'Only the admin can see meeting history.'}));
       return;
     }
     _handle(member.id, msg, replyTo: ws);
   }
 
-  void _reject(WebSocket ws, String message) {
+  void _reject(RoomLink ws, String message) {
     _safeAdd(ws, jsonEncode({'t': 'error', 'message': message}));
     _safeAdd(ws, jsonEncode({'t': 'closed'}));
     _clients.remove(ws);
-    unawaited(ws.close().catchError((_) {}));
+    unawaited(ws.close());
   }
-
-  /// Everything for the admin; for a guest, other people's topics are left out.
-  List<MeetingRecord> _historyFor(String memberId) {
-    final all = _log?.records ??
-        [for (final e in state.completed) if (e.actual != null) MeetingRecord.fromEntry(e, state)];
-    return [
-      for (final r in all.take(600))
-        if (memberId == _self.id || r.guestId == memberId || r.note.isEmpty) r else r.copyWith(note: ''),
-    ];
-  }
-
-  @override
-  Future<List<MeetingRecord>> fetchHistory() async => _historyFor(_self.id);
 
   /// Copies finished meetings (and later edits, like a planned next meeting)
   /// into the admin's long-term history.
@@ -382,7 +387,7 @@ class HostSession extends RoomSession {
     }
   }
 
-  void _drop(WebSocket ws) {
+  void _drop(RoomLink ws) {
     final member = _clients.remove(ws);
     if (member == null || _closed) return;
     _refreshOnline();
@@ -404,7 +409,7 @@ class HostSession extends RoomSession {
   void send(String type, [Map<String, dynamic> payload = const {}]) =>
       _handle(_self.id, {...payload, 't': type});
 
-  void _handle(String actorId, Map<String, dynamic> msg, {WebSocket? replyTo}) {
+  void _handle(String actorId, Map<String, dynamic> msg, {RoomLink? replyTo}) {
     if (_closed) return;
     final result = _engine.apply(actorId, msg, DateTime.now());
     if (result.error != null) {
@@ -420,6 +425,28 @@ class HostSession extends RoomSession {
     }
   }
 
+  /// Announces the end of the admin's available time (see
+  /// [RoomEngine.checkTime]) to everyone, the admin included.
+  void _checkTime() {
+    if (_closed) return;
+    for (final e in _engine.checkTime(DateTime.now()).events) {
+      _emit(e);
+    }
+  }
+
+  /// Times [_checkTime] for the moment the current window ends.
+  void _armTimeUp() {
+    _timeUpTimer?.cancel();
+    _timeUpTimer = null;
+    if (_closed) return;
+    final left = state.availableUntil.difference(DateTime.now());
+    if (left.isNegative) {
+      _checkTime();
+      return;
+    }
+    _timeUpTimer = Timer(left + const Duration(milliseconds: 50), _checkTime);
+  }
+
   void _changed() {
     final payload = jsonEncode({
       't': 'state',
@@ -431,6 +458,7 @@ class HostSession extends RoomSession {
     });
     _syncLog();
     _persist();
+    _armTimeUp();
     notifyListeners();
   }
 
@@ -442,11 +470,7 @@ class HostSession extends RoomSession {
     if (!_events.isClosed) _events.add(e);
   }
 
-  void _safeAdd(WebSocket ws, String payload) {
-    try {
-      ws.add(payload);
-    } catch (_) {}
-  }
+  void _safeAdd(RoomLink ws, String payload) => ws.send(payload);
 
   void _persist() {
     if (!_closed) _onPersist?.call(_engine.state);
@@ -477,6 +501,9 @@ class HostSession extends RoomSession {
       'until': st.availableUntil.millisecondsSinceEpoch,
       'left': st.minutesLeft(now),
       'now': now.millisecondsSinceEpoch,
+      // Where a guest that found the room over Bluetooth can try Wi-Fi.
+      'ips': addresses,
+      'port': port,
     };
   }
 
@@ -488,10 +515,19 @@ class HostSession extends RoomSession {
     final bye = jsonEncode({'t': 'closed'});
     for (final ws in _clients.keys.toList()) {
       _safeAdd(ws, bye);
-      unawaited(ws.close().catchError((_) {}));
+      unawaited(ws.close());
     }
     _clients.clear();
     _netTimer?.cancel();
+    _timeUpTimer?.cancel();
+    final ble = _ble;
+    _ble = null;
+    if (ble != null) {
+      ble.removeListener(notifyListeners);
+      try {
+        await ble.stop().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
     try {
       await _broadcastOp.timeout(const Duration(seconds: 2));
     } catch (_) {}

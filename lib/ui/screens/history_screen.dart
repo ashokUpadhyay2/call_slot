@@ -1,9 +1,15 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:share_plus/share_plus.dart';
 
+import '../../app.dart' show rootOverlay;
 import '../../app_controller.dart';
 import '../../core/format.dart';
+import '../../core/history_export.dart';
 import '../../models/meeting_record.dart';
 import '../../models/member.dart';
 import '../../net/room_session.dart';
@@ -13,21 +19,22 @@ import '../widgets/avatar.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
+import '../widgets/island.dart';
 import '../widgets/pressable.dart';
 import '../widgets/transitions.dart';
 
 /// Past meetings as a timeline, newest first and grouped by day, that can be
-/// narrowed to one person or one room.
+/// narrowed to one person or one room, filtered by period and how meetings
+/// went, and exported as CSV.
 ///
-/// The admin sees their own device's full history (every room, every day)
-/// and can plan anyone's next meeting from here. In a room, guests see the
-/// admin's history fetched from the admin's device, with other people's
-/// topics left out. From the lobby, guests see the meetings they had.
+/// Always this device's own history. The admin sees every meeting they ran
+/// (every room, every day) and can plan anyone's next meeting from here; a
+/// guest sees only the meetings they had. A room's history is never sent to
+/// guests, so they only reach this from the lobby.
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key, this.session, this.room});
 
-  /// The room this was opened from. Null (or a room I host) means this
-  /// device's own history.
+  /// The room the admin opened this from, for its clock.
   final RoomSession? session;
 
   /// Start narrowed to this room (by name).
@@ -42,32 +49,21 @@ typedef _Person = ({String key, String name, String avatarId, int count, bool is
 
 class _HistoryScreenState extends State<HistoryScreen> {
   final _search = TextEditingController();
-  Future<List<MeetingRecord>>? _remote;
 
   /// Filters, by lower-cased name. Null means everyone / every room.
   String? _person;
   late String? _room = widget.room?.trim().toLowerCase();
 
-  bool get _local => widget.session == null || widget.session!.isHost;
+  /// Period, length and order (the filter sheet).
+  HistoryFilter _filter = const HistoryFilter();
 
-  @override
-  void initState() {
-    super.initState();
-    if (!_local) _remote = widget.session!.fetchHistory();
-  }
+  /// Where the share sheet points from on iPad.
+  final GlobalKey _exportKey = GlobalKey();
 
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
-  }
-
-  Future<void> _refresh() async {
-    final f = widget.session!.fetchHistory();
-    setState(() => _remote = f);
-    try {
-      await f;
-    } catch (_) {}
   }
 
   DateTime _localTime(DateTime t) => widget.session?.toLocal(t) ?? t;
@@ -80,7 +76,46 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
     if (text == null || !mounted) return;
     app.setNextMeeting(r, text);
-    if (!_local) await _refresh();
+  }
+
+  /// Opens the filter sheet; [preview] counts what a filter would show.
+  Future<void> _openFilters(int Function(HistoryFilter f) preview) async {
+    final f = await showGlassSheet<HistoryFilter>(
+      context,
+      builder: (_) => _FilterSheet(initial: _filter, preview: preview),
+    );
+    if (f != null && mounted) setState(() => _filter = f);
+  }
+
+  /// Shares [records] (what's on screen) as a CSV file.
+  Future<void> _export(List<MeetingRecord> records, String title) async {
+    if (records.isEmpty) {
+      Island.show(rootOverlay, title: 'Nothing to export', subtitle: 'No meetings match these filters.');
+      return;
+    }
+    HapticFeedback.lightImpact();
+    final now = DateTime.now();
+    final stamp = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final slug = title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
+    final name = 'call-slot-${slug.isEmpty ? 'history' : slug}-$stamp.csv';
+    final bytes = utf8.encode(meetingsCsv(records, localTime: _localTime));
+    final box = _exportKey.currentContext?.findRenderObject() as RenderBox?;
+    final origin = box == null || !box.hasSize ? null : box.localToGlobal(Offset.zero) & box.size;
+    try {
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile.fromData(bytes, mimeType: 'text/csv', name: name)],
+        fileNameOverrides: [name],
+        subject: '$title · ${records.length} meeting${records.length == 1 ? '' : 's'}',
+        sharePositionOrigin: origin,
+      ));
+    } catch (e) {
+      Island.show(
+        rootOverlay,
+        title: 'Couldn’t export',
+        subtitle: '$e',
+        icon: CupertinoIcons.exclamationmark_circle_fill,
+      );
+    }
   }
 
   @override
@@ -88,24 +123,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final app = AppScope.of(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: _local
-          ? ListenableBuilder(
-              listenable: app.localHistory,
-              builder: (context, _) => _page(context, app.localHistory.records, null, loading: false),
-            )
-          : FutureBuilder<List<MeetingRecord>>(
-              future: _remote,
-              builder: (context, snap) => _page(
-                context,
-                snap.data ?? const [],
-                snap.hasError ? 'Couldn’t load history from the admin’s device.' : null,
-                loading: snap.connectionState == ConnectionState.waiting,
-              ),
-            ),
+      body: ListenableBuilder(
+        listenable: app.localHistory,
+        builder: (context, _) => _page(context, app.localHistory.records),
+      ),
     );
   }
 
-  Widget _page(BuildContext context, List<MeetingRecord> records, String? error, {required bool loading}) {
+  Widget _page(BuildContext context, List<MeetingRecord> records) {
     final app = AppScope.read(context);
     final mq = MediaQuery.of(context);
     final wide = mq.size.width >= 700;
@@ -113,7 +138,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final selfId = widget.session?.selfId ?? app.profile?.id;
 
     // A guest looking at their own meetings: "who" is who they met, not them.
-    final own = _local && !app.isAdmin;
+    final own = !app.isAdmin;
     String personName(MeetingRecord r) {
       final n = (own ? r.meetingWith : r.guestName).trim();
       return n.isEmpty ? (own ? 'Admin' : 'Guest') : n;
@@ -144,25 +169,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     }
     final personList = people.values.toList();
-    // In a room, a guest's own name comes first.
-    if (!_local) {
-      final i = personList.indexWhere((p) => p.isMe);
-      if (i > 0) personList.insert(0, personList.removeAt(i));
-    }
     if (_person != null && !people.containsKey(_person)) _person = null;
     final person = _person == null ? null : people[_person];
 
     final q = _search.text.trim().toLowerCase();
-    final shown = [
-      for (final r in inRoom)
-        if ((_person == null || personKey(r) == _person) &&
-            (q.isEmpty ||
-                personKey(r).contains(q) ||
-                roomKey(r).contains(q) ||
-                r.note.toLowerCase().contains(q) ||
-                r.meetingWith.toLowerCase().contains(q)))
-          r,
-    ]..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    final now = DateTime.now();
+    bool passes(MeetingRecord r, HistoryFilter f) =>
+        (_person == null || personKey(r) == _person) &&
+        f.matches(r, _localTime(r.startedAt), now) &&
+        (q.isEmpty ||
+            personKey(r).contains(q) ||
+            roomKey(r).contains(q) ||
+            r.note.toLowerCase().contains(q) ||
+            r.meetingWith.toLowerCase().contains(q));
+    final shown = [for (final r in inRoom) if (passes(r, _filter)) r]
+      ..sort((a, b) => _filter.oldestFirst ? a.startedAt.compareTo(b.startedAt) : b.startedAt.compareTo(a.startedAt));
+    int preview(HistoryFilter f) => inRoom.where((r) => passes(r, f)).length;
 
     // Group by the day each meeting started.
     final days = <({DateTime day, List<MeetingRecord> meetings})>[];
@@ -175,12 +197,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
     final roomTitle = _room == null ? null : rooms[_room];
     final total = inRoom.length;
+    final narrowed = shown.length != total;
     final summary = records.isEmpty
-        ? (_local
-            ? (own ? 'Meetings you have show up here.' : 'Meetings you complete show up here.')
-            : 'Meetings with this admin show up here.')
-        : '$total meeting${total == 1 ? '' : 's'} · ${people.length} ${own ? 'admin' : 'guest'}${people.length == 1 ? '' : 's'}'
-            '${roomTitle == null && rooms.length > 1 ? ' · ${rooms.length} rooms' : ''}';
+        ? (own ? 'Meetings you have show up here.' : 'Meetings you complete show up here.')
+        : narrowed
+            ? '${shown.length} of $total meeting${total == 1 ? '' : 's'} shown'
+            : '$total meeting${total == 1 ? '' : 's'} · ${people.length} ${own ? 'admin' : 'guest'}${people.length == 1 ? '' : 's'}'
+                '${roomTitle == null && rooms.length > 1 ? ' · ${rooms.length} rooms' : ''}';
 
     Widget constrained(Widget child) => Center(
           child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: child),
@@ -191,19 +214,34 @@ class _HistoryScreenState extends State<HistoryScreen> {
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
-          if (!_local)
-            SliverPadding(
-              padding: EdgeInsets.only(top: mq.padding.top),
-              sliver: CupertinoSliverRefreshControl(onRefresh: _refresh),
-            ),
           SliverPadding(
-            padding: EdgeInsets.fromLTRB(hPad, (_local ? mq.padding.top : 0) + 8, hPad, 0),
+            padding: EdgeInsets.fromLTRB(hPad, mq.padding.top + 8, hPad, 0),
             sliver: SliverToBoxAdapter(
               child: constrained(
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    GlassIconButton(icon: CupertinoIcons.chevron_back, onTap: () => Navigator.of(context).pop()),
+                    Row(
+                      children: [
+                        GlassIconButton(icon: CupertinoIcons.chevron_back, onTap: () => Navigator.of(context).pop()),
+                        const Spacer(),
+                        _BadgeButton(
+                          icon: CupertinoIcons.line_horizontal_3_decrease,
+                          label: 'Filter',
+                          badge: _filter.active,
+                          onTap: records.isEmpty ? null : () => _openFilters(preview),
+                        ),
+                        const SizedBox(width: 8),
+                        KeyedSubtree(
+                          key: _exportKey,
+                          child: _BadgeButton(
+                            icon: CupertinoIcons.square_arrow_up,
+                            label: 'Export CSV',
+                            onTap: records.isEmpty ? null : () => _export(shown, roomTitle ?? 'Meeting history'),
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 16),
                     Text(
                       roomTitle ?? 'Meeting history',
@@ -221,6 +259,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       textCapitalization: TextCapitalization.words,
                       onChanged: (_) => setState(() {}),
                     ),
+                    if (!_filter.isDefault) ...[
+                      const SizedBox(height: 10),
+                      _ActiveFilters(
+                        filter: _filter,
+                        onChanged: (f) => setState(() => _filter = f),
+                        onEdit: () => _openFilters(preview),
+                      ),
+                    ],
                   ],
                 ),
               ).animate().fadeIn(duration: 400.ms).moveY(begin: -8, end: 0),
@@ -282,16 +328,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ),
           const SliverToBoxAdapter(child: SizedBox(height: 8)),
-          if (loading && records.isEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 40),
-                child: CupertinoActivityIndicator(color: Palette.mint, radius: 12),
-              ),
-            )
-          else if (error != null && records.isEmpty)
-            SliverToBoxAdapter(child: _Empty(icon: CupertinoIcons.wifi_exclamationmark, text: error))
-          else if (days.isEmpty)
+          if (days.isEmpty)
             SliverToBoxAdapter(
               child: _Empty(
                 icon: CupertinoIcons.clock,
@@ -299,7 +336,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ? 'Nothing matches “${_search.text.trim()}”.'
                     : records.isEmpty
                         ? 'No completed meetings yet.'
-                        : 'No meetings here yet.',
+                        : _filter.active > 0
+                            ? 'No meetings match these filters.'
+                            : 'No meetings here yet.',
               ),
             )
           else
@@ -316,12 +355,301 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     showPerson: _person == null,
                     showRoom: _room == null && rooms.length > 1,
                     localTime: _localTime,
-                    onPlanNext: _local && app.isAdmin ? _planNext : null,
+                    onPlanNext: app.isAdmin ? _planNext : null,
                   ),
                 ).animate(delay: (40 * i.clamp(0, 10)).ms).fadeIn(duration: 350.ms).moveY(begin: 14, end: 0),
               ),
             ),
           SliverToBoxAdapter(child: SizedBox(height: 40 + mq.padding.bottom)),
+        ],
+      ),
+    );
+  }
+}
+
+/// A glass pill button with a label, and a count of what it has switched on.
+class _BadgeButton extends StatelessWidget {
+  const _BadgeButton({required this.icon, required this.label, this.badge = 0, this.onTap});
+  final IconData icon;
+  final String label;
+  final int badge;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: badge > 0 ? '$label, $badge on' : label,
+        child: Pressable(
+          onTap: onTap,
+          pressedScale: 0.94,
+          child: Glass(
+            radius: 22,
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 17, color: Palette.mint),
+                const SizedBox(width: 7),
+                Text(label, style: T.callout.copyWith(fontWeight: FontWeight.w600)),
+                if (badge > 0) ...[
+                  const SizedBox(width: 7),
+                  Container(
+                    constraints: const BoxConstraints(minWidth: 20),
+                    height: 20,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(color: Palette.mint, borderRadius: BorderRadius.circular(10)),
+                    child: Text(
+                      '$badge',
+                      style: T.caption.copyWith(color: Palette.ink, fontWeight: FontWeight.w800, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+/// What the filter sheet has switched on, each removable with a tap.
+class _ActiveFilters extends StatelessWidget {
+  const _ActiveFilters({required this.filter, required this.onChanged, required this.onEdit});
+  final HistoryFilter filter;
+  final ValueChanged<HistoryFilter> onChanged;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = filter;
+    String period() {
+      if (f.period != HistoryPeriod.custom) return f.period.label;
+      final from = f.from == null ? '…' : fmtDay(f.from!);
+      final to = f.to == null ? '…' : fmtDay(f.to!);
+      return '$from – $to';
+    }
+
+    Widget chip(String label, HistoryFilter cleared) => _RemovableChip(label: label, onRemove: () => onChanged(cleared));
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (f.period != HistoryPeriod.all)
+          chip(period(), HistoryFilter(length: f.length, plannedOnly: f.plannedOnly, oldestFirst: f.oldestFirst)),
+        if (f.length != HistoryLength.any) chip(f.length.label, f.copyWith(length: HistoryLength.any)),
+        if (f.plannedOnly) chip('Next meeting planned', f.copyWith(plannedOnly: false)),
+        if (f.oldestFirst) chip('Oldest first', f.copyWith(oldestFirst: false)),
+      ],
+    );
+  }
+}
+
+class _RemovableChip extends StatelessWidget {
+  const _RemovableChip({required this.label, required this.onRemove});
+  final String label;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: 'Remove filter: $label',
+        child: Pressable(
+          onTap: onRemove,
+          pressedScale: 0.92,
+          child: Container(
+            height: 32,
+            padding: const EdgeInsets.only(left: 12, right: 8),
+            decoration: BoxDecoration(
+              color: Palette.mint.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Palette.sage.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(label, style: T.callout.copyWith(fontSize: 13, fontWeight: FontWeight.w600)),
+                const SizedBox(width: 6),
+                Icon(CupertinoIcons.xmark_circle_fill, size: 16, color: Palette.sage),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+/// Period, length, planned follow-ups and order, with a live count of what
+/// would be shown.
+class _FilterSheet extends StatefulWidget {
+  const _FilterSheet({required this.initial, required this.preview});
+  final HistoryFilter initial;
+  final int Function(HistoryFilter f) preview;
+
+  @override
+  State<_FilterSheet> createState() => _FilterSheetState();
+}
+
+enum _DateEnd { from, to }
+
+class _FilterSheetState extends State<_FilterSheet> {
+  late HistoryFilter _f = widget.initial;
+  _DateEnd? _editing;
+
+  DateTime get _today {
+    final n = DateTime.now();
+    return DateTime(n.year, n.month, n.day);
+  }
+
+  void _set(HistoryFilter f) {
+    HapticFeedback.selectionClick();
+    setState(() => _f = f);
+  }
+
+  void _period(HistoryPeriod p) {
+    if (p == HistoryPeriod.custom) {
+      final to = _f.to ?? _today;
+      final from = _f.from ?? DateTime(to.year, to.month, to.day - 6);
+      _set(_f.copyWith(period: p, from: from, to: to));
+      setState(() => _editing = _DateEnd.from);
+    } else {
+      _set(_f.copyWith(period: p));
+      setState(() => _editing = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final count = widget.preview(_f);
+    final custom = _f.period == HistoryPeriod.custom;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Filter meetings', style: T.title.copyWith(fontSize: 24)),
+        const SizedBox(height: 18),
+        Text('WHEN', style: T.overline),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final p in HistoryPeriod.values)
+              ChipButton(
+                label: p.label,
+                icon: p == HistoryPeriod.custom ? CupertinoIcons.calendar : null,
+                selected: _f.period == p,
+                onTap: () => _period(p),
+              ),
+          ],
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: custom ? _dates() : const SizedBox(width: double.infinity),
+        ),
+        const SizedBox(height: 18),
+        Text('HOW IT WENT', style: T.overline),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final l in HistoryLength.values)
+              ChipButton(label: l.label, selected: _f.length == l, onTap: () => _set(_f.copyWith(length: l))),
+            ChipButton(
+              label: 'Next meeting planned',
+              icon: CupertinoIcons.calendar_badge_plus,
+              selected: _f.plannedOnly,
+              onTap: () => _set(_f.copyWith(plannedOnly: !_f.plannedOnly)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text('ORDER', style: T.overline),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            ChipButton(label: 'Newest first', selected: !_f.oldestFirst, onTap: () => _set(_f.copyWith(oldestFirst: false))),
+            ChipButton(label: 'Oldest first', selected: _f.oldestFirst, onTap: () => _set(_f.copyWith(oldestFirst: true))),
+          ],
+        ),
+        const SizedBox(height: 24),
+        Row(
+          children: [
+            Expanded(
+              child: GlassButton(
+                label: 'Reset',
+                expand: true,
+                onTap: _f.isDefault ? null : () => _set(const HistoryFilter()),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: PrimaryButton(
+                label: count == 0 ? 'No matches' : 'Show $count meeting${count == 1 ? '' : 's'}',
+                height: 52,
+                shimmer: false,
+                onTap: () => Navigator.of(context).pop(_f),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// From and to days, each opening a date wheel.
+  Widget _dates() {
+    final from = _f.from ?? _today;
+    final to = _f.to ?? _today;
+    final editing = _editing;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: ChipButton(
+                  label: 'From ${fmtDay(from)}',
+                  selected: editing == _DateEnd.from,
+                  onTap: () => setState(() => _editing = editing == _DateEnd.from ? null : _DateEnd.from),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ChipButton(
+                  label: 'To ${fmtDay(to)}',
+                  selected: editing == _DateEnd.to,
+                  onTap: () => setState(() => _editing = editing == _DateEnd.to ? null : _DateEnd.to),
+                ),
+              ),
+            ],
+          ),
+          if (editing != null)
+            SizedBox(
+              height: 150,
+              child: CupertinoTheme(
+                data: CupertinoThemeData(
+                  brightness: Palette.brightness,
+                  textTheme: CupertinoTextThemeData(dateTimePickerTextStyle: TextStyle(color: Palette.mint, fontSize: 20)),
+                ),
+                child: CupertinoDatePicker(
+                  key: ValueKey(editing),
+                  mode: CupertinoDatePickerMode.date,
+                  initialDateTime: editing == _DateEnd.from ? from : to,
+                  minimumDate: editing == _DateEnd.to ? from : null,
+                  maximumDate: editing == _DateEnd.from ? to : _today,
+                  onDateTimeChanged: (d) {
+                    final day = DateTime(d.year, d.month, d.day);
+                    setState(() => _f = editing == _DateEnd.from ? _f.copyWith(from: day) : _f.copyWith(to: day));
+                  },
+                ),
+              ),
+            ),
         ],
       ),
     );

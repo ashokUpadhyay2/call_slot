@@ -24,7 +24,7 @@ void main() {
       createdAt: t0,
       availableFrom: from ?? t0,
       availableMinutes: minutes,
-    ));
+    ), now: t0);
     e.setOnline([ana, ben, cat]);
     return e;
   }
@@ -216,6 +216,108 @@ void main() {
     expect(ok.error, isNull);
     expect(e.state.availableUntil, t0.add(min(90)));
     expect(e.state.minutesLeft(t0), 50);
+  });
+
+  test('a new start time cannot be in the past; a window that began keeps its start', () {
+    final e = engine(minutes: 60);
+    final now = t0.add(min(30));
+    // Moving the start to before now is refused.
+    final past = e.apply('host', {'t': 'set_window', 'from': t0.add(min(10)).millisecondsSinceEpoch, 'minutes': 90}, now);
+    expect(past.error, contains('already passed'));
+    // Keeping the start it already had (only changing the length) is fine.
+    expect(e.apply('host', {'t': 'set_window', 'from': t0.millisecondsSinceEpoch, 'minutes': 90}, now).error, isNull);
+    // So is a start a moment ago (the picker's 5-minute steps) or later.
+    final recent = now.subtract(min(3));
+    expect(e.apply('host', {'t': 'set_window', 'from': recent.millisecondsSinceEpoch, 'minutes': 60}, now).error, isNull);
+    expect(e.state.availableFrom, recent);
+    final later = now.add(min(45));
+    expect(e.apply('host', {'t': 'set_window', 'from': later.millisecondsSinceEpoch, 'minutes': 60}, now).error, isNull);
+  });
+
+  test('when the available time runs out mid-queue, everyone is told once', () {
+    final e = engine(minutes: 30);
+    e.apply('ana', {'t': 'join', 'minutes': 20}, t0);
+    e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0.add(min(5)));
+
+    expect(e.checkTime(t0.add(min(29))).events, isEmpty);
+    final up = e.checkTime(t0.add(min(30)));
+    expect(up.events.single.kind, 'time_up');
+    expect(up.events.single.subtitle, 'Ana’s meeting is still going · 1 still waiting');
+    expect(up.events.single.targetId, 'ana');
+    expect(up.events.single.actorId, isNull); // for everyone, the admin included
+    expect(e.checkTime(t0.add(min(31))).events, isEmpty); // only once
+
+    // Extending the window arms it again for the new end.
+    e.apply('host', {'t': 'set_window', 'from': t0.millisecondsSinceEpoch, 'minutes': 60}, t0.add(min(31)));
+    expect(e.checkTime(t0.add(min(45))).events, isEmpty);
+    expect(e.checkTime(t0.add(min(60))).events.single.kind, 'time_up');
+  });
+
+  test('time running out with nobody in the queue is not announced', () {
+    final e = engine(minutes: 30);
+    expect(e.checkTime(t0.add(min(31))).events, isEmpty);
+    // A room restored after its time ran out has nothing to announce either.
+    final restored = RoomEngine(e.state, now: t0.add(min(90)));
+    restored.apply('ana', {'t': 'join', 'minutes': 5}, t0); // (refused: ended)
+    expect(restored.checkTime(t0.add(min(91))).events, isEmpty);
+  });
+
+  test('when the queue is full, a guest outside it can ask for a slot', () {
+    final e = engine(minutes: 30);
+    e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+    e.apply('ben', {'t': 'join', 'minutes': 20}, t0);
+    expect(e.state.isFull(t0), isTrue);
+    expect(e.apply('cat', {'t': 'join', 'minutes': 10}, t0).error, isNotNull);
+
+    // More than the slot (plus what's free) can hold is refused.
+    expect(e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ana'), 'minutes': 15}, t0).error,
+        contains('Only 10m'));
+    final ask = e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ben'), 'minutes': 15, 'note': 'Visa'}, t0);
+    expect(ask.error, isNull);
+    expect(ask.events.single.kind, 'swap_request');
+    expect(ask.events.single.targetId, 'ben');
+    final req = e.state.swapsTo('ben').single;
+    expect(req.takeover, isTrue);
+    expect(req.fromName, 'Cat');
+    expect(e.state.swapFrom('cat')?.id, req.id);
+
+    final ok = e.apply('ben', {'t': 'swap_respond', 'id': req.id, 'accept': true}, t0);
+    expect(ok.error, isNull);
+    expect(ok.events.first.kind, 'swapped_in');
+    expect(ok.events.first.targetId, 'cat');
+    expect(e.state.waiting.map((x) => x.member.id), ['ana', 'cat']);
+    final cat_ = e.state.entryOf('cat')!;
+    expect((cat_.minutes, cat_.note), (15, 'Visa'));
+    expect(e.state.entryOf('ben'), isNull);
+    expect(e.state.history.first.member.id, 'ben');
+    expect(e.state.history.first.status, EntryStatus.left);
+    expect(e.state.swaps, isEmpty);
+    expect(e.state.minutesLeft(t0), 5);
+  });
+
+  test('taking over a slot is refused while there is room, and dropped once stale', () {
+    final e = engine(minutes: 30);
+    e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+    // 20 minutes are still free: just join.
+    expect(e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ana'), 'minutes': 15}, t0).error,
+        contains('join the queue instead'));
+    e.apply('ben', {'t': 'join', 'minutes': 20}, t0);
+    e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ana'), 'minutes': 10}, t0);
+    expect(e.state.swaps, hasLength(1));
+    // Ben leaves, so Cat joins normally: the takeover request goes away.
+    e.apply('ben', {'t': 'leave', 'id': idOf(e, 'ben')}, t0);
+    e.apply('cat', {'t': 'join', 'minutes': 10}, t0);
+    expect(e.state.swaps, isEmpty);
+    // A takeover survives the JSON round trip.
+    e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
+    e.apply('host', {'t': 'set_window', 'from': t0.millisecondsSinceEpoch, 'minutes': 30}, t0);
+    final dan = const Member(id: 'dan', name: 'Dan');
+    e.setOnline([ana, ben, cat, dan]);
+    e.apply('dan', {'t': 'swap_request', 'id': idOf(e, 'ana'), 'minutes': 5}, t0);
+    final copy = RoomState.fromJson(e.state.toJson());
+    expect(copy.swaps.single.takeover, isTrue);
+    expect((copy.swaps.single.fromName, copy.swaps.single.minutes), ('Dan', 5));
   });
 
   test('the admin can remove someone; guests cannot remove others', () {

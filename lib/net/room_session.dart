@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 
-import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
+import 'room_link.dart';
 
 enum LinkStatus { connecting, live, reconnecting, failed, ended }
 
@@ -17,6 +17,9 @@ abstract class RoomSession extends ChangeNotifier {
 
   /// Best-known room id (may be null for a guest before the first sync).
   String? get roomId;
+
+  /// What carries a guest's connection while it's live; null for the host.
+  RoomTransport? get transport => null;
 
   /// Shown while connecting, before the first state arrives.
   String get displayName;
@@ -34,10 +37,6 @@ abstract class RoomSession extends ChangeNotifier {
   DateTime toLocal(DateTime hostTime) => hostTime.subtract(clockOffset);
 
   void send(String type, [Map<String, dynamic> payload = const {}]);
-
-  /// Past meetings with this room's admin, newest first. Guests get them from
-  /// the host; other people's topics are left out.
-  Future<List<MeetingRecord>> fetchHistory();
 
   /// Leave the room. For the host, [end] closes the room for everyone.
   Future<void> close({bool end = true});

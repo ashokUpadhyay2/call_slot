@@ -2,17 +2,20 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show Peripheral;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 
-import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
 import '../models/room_state.dart';
+import 'ble/ble_central.dart';
 import 'net_utils.dart';
+import 'room_link.dart';
 import 'room_session.dart';
 
-/// A guest's connection to a room hosted on another device. Reconnects
-/// automatically if the Wi-Fi blips or the host's app is briefly backgrounded.
+/// A guest's connection to a room hosted on another device, over Wi-Fi or,
+/// when the room was found nearby, Bluetooth. Reconnects automatically if
+/// the link blips or the host's app is briefly backgrounded.
 class ClientSession extends RoomSession {
   ClientSession({
     required Member self,
@@ -20,19 +23,24 @@ class ClientSession extends RoomSession {
     required String displayName,
     required String displayEmoji,
     String? roomId,
+    Peripheral? bluetooth,
   })  : _self = self,
         _candidates = [...candidates],
+        _bluetooth = bluetooth,
         _displayName = displayName,
         _displayEmoji = displayEmoji,
         _roomId = roomId;
 
   Member _self;
   final List<Uri> _candidates;
+
+  /// The host's device over Bluetooth, when the room was seen nearby.
+  Peripheral? _bluetooth;
   final String _displayName;
   final String _displayEmoji;
   String? _roomId;
 
-  WebSocket? _ws;
+  RoomLink? _link;
   RoomState? _state;
   Duration _offset = Duration.zero;
   LinkStatus _status = LinkStatus.connecting;
@@ -43,12 +51,15 @@ class ClientSession extends RoomSession {
   bool _everLive = false;
   int _failures = 0;
 
-  /// Waiting for the host's answer to a history request.
-  Completer<List<MeetingRecord>>? _history;
+  /// The last link that worked went over Bluetooth: try it first next time.
+  bool _preferBluetooth = false;
 
   /// New addresses arrived mid-attempt: retry immediately instead of backing off.
   bool _kick = false;
   static const int _maxCandidates = 8;
+
+  /// How long Wi-Fi gets to answer before Bluetooth is tried too.
+  static const Duration _wifiHeadStart = Duration(milliseconds: 1500);
 
   @override
   RoomState? get state => _state;
@@ -68,6 +79,8 @@ class ClientSession extends RoomSession {
   String get displayName => _state?.name ?? _displayName;
   @override
   String get displayEmoji => _state?.emoji ?? _displayEmoji;
+  @override
+  RoomTransport? get transport => _status == LinkStatus.live ? _link?.transport : null;
 
   /// The address that worked most recently.
   Uri? get address => _candidates.firstOrNull;
@@ -76,24 +89,15 @@ class ClientSession extends RoomSession {
     if (_closed || _connecting) return;
     _connecting = true;
     try {
-      for (final uri in List.of(_candidates)) {
-        if (_closed) return;
-        try {
-          final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-          final ws = await WebSocket.connect(uri.toString(), customClient: client)
-              .timeout(const Duration(seconds: 5));
-          if (_closed) {
-            await ws.close();
-            return;
-          }
-          _candidates
-            ..remove(uri)
-            ..insert(0, uri);
-          _attach(ws);
-          return;
-        } catch (_) {
-          // Try the next address.
-        }
+      final link = await _dial();
+      if (_closed) {
+        await link?.close();
+        return;
+      }
+      if (link != null) {
+        _preferBluetooth = link.transport == RoomTransport.bluetooth;
+        _attach(link);
+        return;
       }
       _failures++;
       final kicked = _kick;
@@ -112,6 +116,75 @@ class ClientSession extends RoomSession {
     }
   }
 
+  /// Tries Wi-Fi and Bluetooth together, Wi-Fi with a head start (it's
+  /// quicker and carries more), and keeps whichever connects first.
+  Future<RoomLink?> _dial() {
+    final done = Completer<RoomLink?>();
+    var pending = 0;
+    void offer(Future<RoomLink?> attempt) {
+      pending++;
+      attempt.then((link) {
+        if (link == null) return;
+        if (done.isCompleted || _closed) {
+          unawaited(link.close());
+        } else {
+          done.complete(link);
+        }
+      }, onError: (_) {}).whenComplete(() {
+        if (--pending == 0 && !done.isCompleted) done.complete(null);
+      });
+    }
+
+    final ble = _bluetooth;
+    final wifiFirst = !_preferBluetooth || ble == null;
+    if (_candidates.isNotEmpty) {
+      offer(wifiFirst ? _dialWifi() : _later(_dialWifi, done));
+    }
+    if (ble != null) {
+      offer(wifiFirst && _candidates.isNotEmpty ? _later(() => _dialBluetooth(ble), done) : _dialBluetooth(ble));
+    }
+    if (pending == 0) done.complete(null);
+    return done.future;
+  }
+
+  /// Runs [attempt] after the head start, unless something already connected.
+  Future<RoomLink?> _later(Future<RoomLink?> Function() attempt, Completer<RoomLink?> done) async {
+    await Future<void>.delayed(_wifiHeadStart);
+    if (done.isCompleted || _closed) return null;
+    return attempt();
+  }
+
+  Future<RoomLink?> _dialWifi() async {
+    for (final uri in List.of(_candidates)) {
+      if (_closed) return null;
+      try {
+        final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+        final ws = await WebSocket.connect(uri.toString(), customClient: client)
+            .timeout(const Duration(seconds: 5));
+        _candidates
+          ..remove(uri)
+          ..insert(0, uri);
+        return WebSocketLink(ws);
+      } catch (_) {
+        // Try the next address.
+      }
+    }
+    return null;
+  }
+
+  /// Stands in for the Bluetooth radio in tests.
+  @visibleForTesting
+  static Future<RoomLink> Function(Peripheral p)? debugDialBluetooth;
+
+  Future<RoomLink?> _dialBluetooth(Peripheral p) async {
+    try {
+      final dial = debugDialBluetooth ?? BleCentral.instance.connect;
+      return await dial(p).timeout(const Duration(seconds: 25));
+    } catch (_) {
+      return null;
+    }
+  }
+
   void retry() {
     if (_closed) return;
     _failures = 0;
@@ -120,18 +193,22 @@ class ClientSession extends RoomSession {
     connect();
   }
 
-  /// Addresses the room was just seen at, e.g. after the host moved to another
-  /// network. While cut off they're tried first, right away; while live they
-  /// are kept as fallbacks for the next reconnect.
-  void updateCandidates(List<Uri> fresh) {
-    if (_closed || fresh.isEmpty) return;
+  /// Where the room was just seen: addresses (e.g. after the host moved to
+  /// another network) and its device over Bluetooth. While cut off they're
+  /// tried first, right away; while live they are kept for the next
+  /// reconnect.
+  void updateCandidates(List<Uri> fresh, {Peripheral? bluetooth}) {
+    if (_closed) return;
+    final newBle = bluetooth != null && bluetooth.uuid != _bluetooth?.uuid;
+    if (bluetooth != null) _bluetooth = bluetooth;
     final live = _status == LinkStatus.live;
     final merged = <Uri>{
       if (live) ..._candidates,
       ...fresh,
       ..._candidates,
     }.take(_maxCandidates).toList();
-    if (listEquals(merged, _candidates)) return;
+    final newAddresses = !listEquals(merged, _candidates);
+    if (!newAddresses && !newBle) return;
     _candidates
       ..clear()
       ..addAll(merged);
@@ -147,24 +224,17 @@ class ClientSession extends RoomSession {
 
   void updateSelf(Member member) {
     _self = member;
-    _ws?.add(jsonEncode({'t': 'hello', 'v': kProtocolVersion, 'member': member.toJson()}));
+    _link?.send(jsonEncode({'t': 'hello', 'v': kProtocolVersion, 'member': member.toJson()}));
   }
 
-  void _attach(WebSocket ws) {
-    _ws = ws;
+  void _attach(RoomLink link) {
+    _link = link;
     _kick = false;
-    ws.pingInterval = const Duration(seconds: 4);
-    ws.add(jsonEncode({'t': 'hello', 'v': kProtocolVersion, 'member': _self.toJson()}));
-    ws.listen(
-      _onData,
-      onDone: () => _onDisconnected(ws),
-      onError: (_) => _onDisconnected(ws),
-      cancelOnError: true,
-    );
+    link.listen(_onData, onDone: () => _onDisconnected(link));
+    link.send(jsonEncode({'t': 'hello', 'v': kProtocolVersion, 'member': _self.toJson()}));
   }
 
-  void _onData(dynamic data) {
-    if (data is! String) return;
+  void _onData(String data) {
     final Map<String, dynamic> msg;
     try {
       msg = Map<String, dynamic>.from(jsonDecode(data) as Map);
@@ -185,15 +255,6 @@ class ClientSession extends RoomSession {
         notifyListeners();
       case 'event':
         if (!_events.isClosed) _events.add(RoomEvent.fromJson(msg));
-      case 'history':
-        final pending = _history;
-        _history = null;
-        if (pending != null && !pending.isCompleted) {
-          pending.complete([
-            for (final r in (msg['items'] as List? ?? const []))
-              if (r is Map) MeetingRecord.fromJson(Map<String, dynamic>.from(r)),
-          ]);
-        }
       case 'error':
         if (!_events.isClosed) {
           _events.add(RoomEvent(kind: 'error', title: (msg['message'] as String?) ?? 'Something went wrong'));
@@ -201,14 +262,14 @@ class ClientSession extends RoomSession {
       case 'closed':
         _closed = true;
         _retry?.cancel();
-        _ws?.close();
+        unawaited(_link?.close());
         _setStatus(LinkStatus.ended);
     }
   }
 
-  void _onDisconnected(WebSocket ws) {
-    if (!identical(_ws, ws)) return;
-    _ws = null;
+  void _onDisconnected(RoomLink link) {
+    if (!identical(_link, link)) return;
+    _link = null;
     if (_closed) return;
     _setStatus(_everLive ? LinkStatus.reconnecting : LinkStatus.connecting);
     _retry?.cancel();
@@ -223,8 +284,8 @@ class ClientSession extends RoomSession {
 
   @override
   void send(String type, [Map<String, dynamic> payload = const {}]) {
-    final ws = _ws;
-    if (ws == null || _status != LinkStatus.live) {
+    final link = _link;
+    if (link == null || _status != LinkStatus.live) {
       if (!_events.isClosed) {
         _events.add(const RoomEvent(
           kind: 'error',
@@ -234,29 +295,16 @@ class ClientSession extends RoomSession {
       }
       return;
     }
-    ws.add(jsonEncode({...payload, 't': type}));
-  }
-
-  @override
-  Future<List<MeetingRecord>> fetchHistory() {
-    final ws = _ws;
-    if (ws == null || _status != LinkStatus.live) {
-      return Future.error(StateError('Not connected to the room'));
-    }
-    final pending = _history ??= Completer<List<MeetingRecord>>();
-    ws.add(jsonEncode({'t': 'get_history'}));
-    return pending.future.timeout(const Duration(seconds: 6), onTimeout: () {
-      if (identical(_history, pending)) _history = null;
-      throw TimeoutException('The host didn’t answer');
-    });
+    link.send(jsonEncode({...payload, 't': type}));
   }
 
   @override
   Future<void> close({bool end = true}) async {
     _closed = true;
     _retry?.cancel();
-    await _ws?.close().catchError((_) {});
-    _ws = null;
+    final link = _link;
+    _link = null;
+    await link?.close();
     await _events.close();
   }
 }

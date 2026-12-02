@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:bluetooth_low_energy/bluetooth_low_energy.dart'
+    show BluetoothLowEnergyState, DiscoveredEventArgs, Peripheral;
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/member.dart';
+import 'ble/ble_central.dart';
 import 'net_utils.dart';
 
 /// Live snapshot of a room, fetched from the host's `/info` endpoint.
@@ -93,9 +96,35 @@ class DiscoveredRoom {
   /// The address that answered the latest poll; null once a poll fails.
   String? lastGoodHost;
 
+  /// The host's device, while it's within Bluetooth range.
+  Peripheral? bluetooth;
+  DateTime? bluetoothSeenAt;
+
+  /// Signal strength of the latest Bluetooth sighting, in dBm.
+  int? rssi;
+
   bool _polling = false;
 
-  bool get reachable => failures < 3;
+  /// Seen over Bluetooth in the last few seconds.
+  bool get nearby =>
+      bluetooth != null &&
+      bluetoothSeenAt != null &&
+      DateTime.now().difference(bluetoothSeenAt!) < DiscoveryService.bluetoothFresh;
+
+  /// Answering on the local network.
+  bool get onNetwork => lastGoodHost != null;
+
+  bool get reachable => failures < 3 || nearby;
+
+  /// Rough distance from the Bluetooth signal: "Very close", "Nearby" or
+  /// "In range"; null when not seen over Bluetooth.
+  String? get proximity {
+    final r = rssi;
+    if (!nearby || r == null) return null;
+    if (r >= -60) return 'Very close';
+    if (r >= -78) return 'Nearby';
+    return 'In range';
+  }
 
   List<String> get _hosts => {?lastGoodHost, ...ips, ?scannedIp, ?hostname}.toList();
 
@@ -151,7 +180,17 @@ Future<Map<String, dynamic>?> probeRoom(
 ///    multicast between devices, so rooms never show up.
 ///  * A background sweep of the local /24 for hosts answering on
 ///    [kPreferredPort]: works wherever devices can reach each other directly.
+///  * Bluetooth: rooms advertise themselves, so a guest within range sees
+///    one as soon as they walk up, on any network or none. The details come
+///    from one quick read over Bluetooth, refreshed while the room isn't
+///    also reachable over the network.
 class DiscoveryService extends ChangeNotifier {
+  /// A room not heard over Bluetooth for this long is out of range.
+  static const Duration bluetoothFresh = Duration(seconds: 12);
+
+  /// How often a room known only over Bluetooth has its details re-read.
+  static const Duration _bluetoothInfoEvery = Duration(seconds: 12);
+
   static const int _probeConcurrency = 32;
   static const Duration _quickGap = Duration(seconds: 4);
   static const Duration _steadyGap = Duration(seconds: 15);
@@ -179,6 +218,17 @@ class DiscoveryService extends ChangeNotifier {
   String? error;
   bool get running => _discovery != null;
 
+  /// Whether Bluetooth scanning works here (off, not allowed, …).
+  BluetoothLowEnergyState bluetoothState = BluetoothLowEnergyState.unknown;
+  bool get bluetoothOn => bluetoothState == BluetoothLowEnergyState.poweredOn;
+
+  /// Bluetooth sightings by device, and the room each one turned out to be.
+  final Map<String, _Sighting> _sightings = {};
+  StreamSubscription<DiscoveredEventArgs>? _bleSub;
+  StreamSubscription<Object>? _bleStateSub;
+  bool _scanning = false;
+  bool _bleStarting = false;
+
   List<DiscoveredRoom> get rooms {
     final list = _rooms.values.where((r) => r.port > 0).toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
@@ -203,6 +253,7 @@ class DiscoveryService extends ChangeNotifier {
       _started = true;
       _quickSweeps = _quickSweepCount;
       unawaited(_sweep());
+      unawaited(_startBluetooth());
     }
     try {
       final d = BonsoirDiscovery(type: kServiceType);
@@ -232,6 +283,7 @@ class DiscoveryService extends ChangeNotifier {
     _sweepTimer = null;
     _poll?.cancel();
     _poll = null;
+    await _stopScan();
     await _sub?.cancel();
     _sub = null;
     try {
@@ -244,6 +296,7 @@ class DiscoveryService extends ChangeNotifier {
   Future<void> restart() async {
     await stop();
     _rooms.clear();
+    _sightings.clear();
     notifyListeners();
     await start();
   }
@@ -255,14 +308,144 @@ class DiscoveryService extends ChangeNotifier {
     if (!foreground) {
       _sweepTimer?.cancel();
       _sweepTimer = null;
+      unawaited(_stopScan());
       return;
     }
     unawaited(refresh());
     if (_started) {
       _quickSweeps = _quickSweepCount - 1;
       unawaited(_sweep());
+      unawaited(_startScan());
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Bluetooth
+
+  Future<void> _startBluetooth() async {
+    if (_bleStarting) return;
+    _bleStarting = true;
+    try {
+      final ble = BleCentral.instance;
+      bluetoothState = await ble.prepare();
+      _bleStateSub ??= ble.stateChanged.listen((e) {
+        bluetoothState = e.state;
+        if (e.state == BluetoothLowEnergyState.poweredOn) {
+          unawaited(_startScan());
+        } else {
+          _scanning = false;
+        }
+        notifyListeners();
+      });
+      _bleSub ??= ble.discovered.listen(_onSighting);
+      notifyListeners();
+      await _startScan();
+    } catch (e) {
+      debugPrint('CallSlot: Bluetooth discovery unavailable ($e)');
+    } finally {
+      _bleStarting = false;
+    }
+  }
+
+  /// Opens the phone's settings for this app, to allow Bluetooth.
+  Future<void> openBluetoothSettings() => BleCentral.instance.showSettings();
+
+  /// Asks again (e.g. after the guest allowed Bluetooth in Settings).
+  Future<void> retryBluetooth() => _startBluetooth();
+
+  Future<void> _startScan() async {
+    if (_scanning || !_started || !_foreground || !bluetoothOn) return;
+    _scanning = true;
+    try {
+      await BleCentral.instance.startScan();
+    } catch (e) {
+      _scanning = false;
+      debugPrint('CallSlot: Bluetooth scan failed ($e)');
+    }
+  }
+
+  Future<void> _stopScan() async {
+    if (!_scanning) return;
+    _scanning = false;
+    await BleCentral.instance.stopScan();
+  }
+
+  void _onSighting(DiscoveredEventArgs e) {
+    if (!_started) return;
+    final key = e.peripheral.uuid.toString();
+    final s = _sightings[key] ??= _Sighting(e.peripheral);
+    s
+      ..peripheral = e.peripheral
+      ..rssi = e.rssi
+      ..seenAt = DateTime.now();
+    final room = s.roomId == null ? null : _rooms[s.roomId];
+    if (room != null) {
+      final wasNearby = room.nearby;
+      room
+        ..bluetooth = e.peripheral
+        ..bluetoothSeenAt = s.seenAt
+        ..rssi = e.rssi;
+      if (!wasNearby) notifyListeners();
+    }
+    // Details on first sight; after that only while the network can't
+    // give them (it's polled every few seconds anyway).
+    final stale = room == null ||
+        s.infoAt == null ||
+        (!room.onNetwork && DateTime.now().difference(s.infoAt!) > _bluetoothInfoEvery);
+    if (stale && !s.reading && s.backoffUntil.isBefore(DateTime.now())) unawaited(_readOverBluetooth(s));
+  }
+
+  Future<void> _readOverBluetooth(_Sighting s) async {
+    s.reading = true;
+    final gen = _gen;
+    try {
+      final json = await BleCentral.instance.readInfo(s.peripheral);
+      if (gen != _gen) return;
+      if (json == null) {
+        s.failures++;
+        // Not a room after all, or out of reach: back off before trying again.
+        s.backoffUntil = DateTime.now().add(Duration(seconds: (5 * s.failures).clamp(5, 60)));
+        return;
+      }
+      s
+        ..failures = 0
+        ..infoAt = DateTime.now();
+      final id = json['id'] as String;
+      final room = _rooms[id] ?? DiscoveredRoom(id: id);
+      if (!_apply(room, json)) return;
+      s.roomId = id;
+      room
+        ..bluetooth = s.peripheral
+        ..bluetoothSeenAt = s.seenAt
+        ..rssi = s.rssi;
+      // Addresses to try over the network too, in case it's shared after all.
+      final ips = [for (final ip in (json['ips'] as List? ?? const [])) if (ip is String) ip];
+      if (room.ips.isEmpty && ips.isNotEmpty) room.ips = ips;
+      final port = json['port'];
+      if (room.port <= 0 && port is num) room.port = port.toInt();
+      _rooms[id] = room;
+      notifyListeners();
+    } finally {
+      s.reading = false;
+    }
+  }
+
+  /// Forgets rooms that only Bluetooth knew about once they're out of range.
+  void _pruneBluetooth() {
+    final now = DateTime.now();
+    _sightings.removeWhere((_, s) => now.difference(s.seenAt) > const Duration(minutes: 2) && !s.reading);
+    var changed = false;
+    for (final room in _rooms.values.toList()) {
+      if (room.bluetooth == null || room.nearby) continue;
+      room
+        ..bluetooth = null
+        ..rssi = null;
+      changed = true;
+      if (room.serviceName == null && !room.onNetwork) _rooms.remove(room.id);
+    }
+    if (changed) notifyListeners();
+  }
+
 
   // ---------------------------------------------------------------------------
   // Bonjour / mDNS
@@ -305,7 +488,7 @@ class DiscoveryService extends ChangeNotifier {
     final room = _rooms.values.where((r) => r.serviceName == serviceName).firstOrNull;
     if (room == null) return;
     room.serviceName = null;
-    if (room.scannedIp == null) {
+    if (room.scannedIp == null && !room.nearby) {
       _rooms.remove(room.id);
       notifyListeners();
       return;
@@ -361,6 +544,11 @@ class DiscoveryService extends ChangeNotifier {
     _sweepTimer = Timer(gap, () => unawaited(_sweep()));
   }
 
+  /// Lists a room at [ip]:[port] as if a sweep had found it (tests that host
+  /// rooms on the same device, which Android doesn't discover for itself).
+  @visibleForTesting
+  void debugAddRoom(String ip, int port, Map<String, dynamic> json) => _upsertScanned(ip, port, json);
+
   void _upsertScanned(String ip, int port, Map<String, dynamic> json) {
     final id = json['id'] as String;
     final room = _rooms[id] ?? DiscoveredRoom(id: id);
@@ -377,6 +565,7 @@ class DiscoveryService extends ChangeNotifier {
   // Live status
 
   Future<void> refresh() async {
+    _pruneBluetooth();
     final live = _rooms.values.where((r) => r.port > 0).toList();
     await Future.wait(live.map(_fetchInfo));
   }
@@ -410,6 +599,7 @@ class DiscoveryService extends ChangeNotifier {
       ..failures += 1
       ..lastGoodHost = null;
     if (room.serviceName == null &&
+        !room.nearby &&
         room.failures >= _scanDropAfter &&
         identical(_rooms[room.id], room)) {
       _rooms.remove(room.id);
@@ -445,6 +635,24 @@ class DiscoveryService extends ChangeNotifier {
   @override
   void dispose() {
     stop();
+    _bleSub?.cancel();
+    _bleStateSub?.cancel();
     super.dispose();
   }
+}
+
+/// A device seen advertising a room over Bluetooth.
+class _Sighting {
+  _Sighting(this.peripheral);
+
+  Peripheral peripheral;
+  int rssi = -100;
+  DateTime seenAt = DateTime.now();
+
+  /// Which room it is, once its details have been read.
+  String? roomId;
+  DateTime? infoAt;
+  bool reading = false;
+  int failures = 0;
+  DateTime backoffUntil = DateTime.fromMillisecondsSinceEpoch(0);
 }
