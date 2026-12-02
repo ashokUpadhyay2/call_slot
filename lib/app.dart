@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/cupertino.dart';
@@ -7,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_controller.dart';
+import 'core/background_hosting.dart';
 import 'core/format.dart';
 import 'core/notifications.dart';
 import 'core/sounds.dart';
@@ -98,20 +98,23 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
 
   /// Just left the app. A guest waiting in line gets a reminder scheduled
   /// for when their turn is close, in case the system suspends the app before
-  /// the admin calls them. An iOS admin is reminded that the room pauses.
+  /// the admin calls them. An admin whose room can't stay open in the
+  /// background (see [BackgroundHosting]) is reminded that it pauses.
   void _onBackground() {
     final s = c.session;
     final st = s?.state;
     if (s == null || st == null || s.status == LinkStatus.ended) return;
     final n = c.notifier;
     if (s.isHost) {
-      if (Platform.isIOS && (st.waiting.isNotEmpty || st.active != null)) {
+      unawaited(BackgroundHosting.isRunning().then((up) {
+        if (up || _foreground) return;
+        final waiting = st.waiting.isEmpty ? '' : ' · ${st.waiting.length} waiting';
         n.show(
           Alert.hosting,
           'Keep Call Slot open',
-          '“${st.name}” pauses while the app is in the background · ${st.waiting.length} waiting',
+          '“${st.name}” pauses while the app is in the background, so no one can join$waiting',
         );
-      }
+      }));
       return;
     }
     final mine = st.entryOf(s.selfId);

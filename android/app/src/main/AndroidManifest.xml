@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Keeps a hosted room answering guests while the app is in the background. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <application
         android:label="Call Slot"
         android:name="${applicationName}"
@@ -31,6 +34,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Runs while the admin hosts a room, so guests can join with the
+             app in the background. "connectedDevice": serving guests' devices
+             over the local network (allowed by CHANGE_WIFI_MULTICAST_STATE). -->
+        <service
+            android:name=".HostingService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="connectedDevice" />
         <!-- Delivers the scheduled "your turn is coming up" reminder. -->
         <receiver
             android:exported="false"

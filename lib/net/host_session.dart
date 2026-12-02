@@ -6,6 +6,7 @@ import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../core/background_hosting.dart';
 import '../core/ids.dart';
 import '../core/meeting_log.dart';
 import '../core/room_engine.dart';
@@ -116,6 +117,8 @@ class HostSession extends RoomSession {
       try {
         await WakelockPlus.enable();
       } catch (_) {}
+      // So guests can still join with the app in the background.
+      await BackgroundHosting.start(state.name);
     }
     // Switching Wi-Fi doesn't restart the room, so keep the addresses we hand
     // out (Invite sheet, Bonjour record) in step with the current network.
@@ -503,6 +506,7 @@ class HostSession extends RoomSession {
       try {
         await WakelockPlus.disable();
       } catch (_) {}
+      await BackgroundHosting.stop();
     }
     _status = LinkStatus.ended;
     if (end) _onPersist?.call(null);

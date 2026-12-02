@@ -117,6 +117,8 @@ lib/
                  + type ramp
   core/sounds    chimes for joining a queue and meetings starting/ending
   core/notifications  system notifications while the app is in the background
+  core/background_hosting  keeps a hosted room up in the background (Android
+                 foreground service in android/…/HostingService.kt)
   ui/widgets/    glass (clear, refracting), liquid background, liquid orb,
                  swipe-to-complete,
                  flight (card flying into "Completed"), island toasts,
@@ -167,10 +169,18 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
   Delivery while the app is fully closed would need a push server (APNs/FCM)
   or Apple's Local Push Connectivity entitlement.
 
-- **Keep the admin's app open.** iOS suspends background apps, so the room
-  pauses while the admin's app is in the background (guests see
-  "reconnecting" and recover automatically). The screen is kept awake while
-  hosting. An iPad on the manager's desk makes a great permanent host.
+- **The room in the background.** On **Android**, an open room keeps running
+  while the admin's app is in the background or the screen is off: a
+  foreground service (`HostingService`, with an ongoing "… is open"
+  notification) keeps the process, CPU and Wi-Fi awake until the room
+  closes, so guests can still find and join it. Swiping the app away from
+  Recents closes the room (it can be resumed from the lobby). Some phone
+  makers' battery savers kill even foreground services; if rooms drop on such
+  a phone, set Call Slot's battery use to "Unrestricted".
+  On **iOS** the room still pauses while the admin's app is in the background
+  (guests see "reconnecting" and recover automatically), and the admin is
+  reminded to keep the app open. The screen is kept awake while hosting. An
+  iPad on the manager's desk makes a great permanent host.
 - **First launch on iOS asks for Local Network permission**; it must be allowed.
 - **Guest/isolated Wi-Fi** (client isolation) blocks device-to-device traffic
   entirely. Use the normal corporate network.
