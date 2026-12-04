@@ -76,10 +76,7 @@ class RoomHeader extends StatelessWidget {
         ),
       ],
     );
-    final people = Pressable(
-      onTap: onPeople,
-      child: AvatarStack(members: st.online, size: 30, max: narrow ? 3 : 4),
-    );
+    final people = _PeopleCount(count: st.online.length, onTap: onPeople);
     final history = onHistory == null ? null : GlassIconButton(icon: CupertinoIcons.clock, onTap: onHistory);
     // Guests: hear when this admin opens a room again.
     final bell = session.isHost || !roomAlertsSupported ? null : RoomAlertsBell(admin: st.host);
@@ -147,6 +144,44 @@ class RoomHeader extends StatelessWidget {
     }
     return header.animate().fadeIn(duration: 450.ms).moveY(begin: -10, end: 0, curve: Curves.easeOutCubic);
   }
+}
+
+/// How many people are in the room, beside a person icon, in a pill the
+/// height of the header's buttons. Tapping it lists them by name.
+class _PeopleCount extends StatelessWidget {
+  const _PeopleCount({required this.count, required this.onTap});
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: '$count ${count == 1 ? 'person' : 'people'} in the room',
+        excludeSemantics: true,
+        child: Pressable(
+          onTap: onTap,
+          pressedScale: 0.9,
+          child: Glass(
+            radius: 22,
+            blur: 18,
+            elevated: false,
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            // Large text still grows the number, but not past the pill.
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.5,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(CupertinoIcons.person_fill, size: 18, color: Palette.mint),
+                  const SizedBox(width: 6),
+                  RollingText('$count', style: T.headline.copyWith(color: Palette.mint, height: 1)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 class _LinkBadge extends StatelessWidget {
