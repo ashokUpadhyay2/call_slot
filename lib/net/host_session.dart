@@ -459,8 +459,8 @@ class HostSession extends RoomSession {
     }
   }
 
-  /// Times [_checkTime] for the next moment something is due: the meeting in
-  /// progress reaching the time its guest asked for, or the window ending.
+  /// Times [_checkTime] for the next moment something is due: the next
+  /// over-time reminder for the meeting in progress, or the window ending.
   /// Anything already due is announced now (each only once).
   void _armTimeUp() {
     _timeUpTimer?.cancel();
@@ -469,7 +469,7 @@ class HostSession extends RoomSession {
     _checkTime();
     final now = DateTime.now();
     DateTime? next;
-    for (final t in [state.availableUntil, ?_engine.activeDueAt]) {
+    for (final t in [state.availableUntil, ?_engine.nextOverTimeAt]) {
       if (t.isAfter(now) && (next == null || t.isBefore(next))) next = t;
     }
     if (next == null) return;

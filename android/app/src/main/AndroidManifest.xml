@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Over-time reminders buzz longer each minute (MainActivity.vibrate). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Bluetooth: seeing rooms nearby without sharing Wi-Fi, and hosting one
          that people nearby can see and join. Android 12+ asks for "Nearby
          devices"; older versions need location to scan. -->

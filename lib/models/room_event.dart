@@ -9,9 +9,11 @@ class RoomEvent {
   });
 
   /// joined · left · removed · started · finished · called · moved · presence ·
-  /// swap_request · swap_declined · swapped · next · window · error
+  /// swap_request · swap_declined · swapped · swapped_in · window · over_time ·
+  /// time_up · error
   ///
-  /// swap_request, swap_declined and next are only shown to [targetId].
+  /// swap_request and swap_declined are only shown to [targetId]; over_time
+  /// only to [targetId] and the admin.
   final String kind;
   final String title;
   final String? subtitle;

@@ -1,4 +1,5 @@
 import 'package:call_slot/core/meeting_log.dart';
+import 'package:call_slot/core/over_time.dart';
 import 'package:call_slot/core/room_engine.dart';
 import 'package:call_slot/models/meeting_record.dart';
 import 'package:call_slot/models/member.dart';
@@ -268,55 +269,87 @@ void main() {
     e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0.add(min(5)));
 
     // Ana asked for 20 minutes from 0:05, so her meeting runs over at 0:25
-    // (announced on its own — see the over-time test below).
-    expect(e.checkTime(t0.add(min(25))).events.single.kind, 'over_time');
-    expect(e.checkTime(t0.add(min(29))).events, isEmpty);
-    final up = e.checkTime(t0.add(min(30)));
-    expect(up.events.single.kind, 'time_up');
-    expect(up.events.single.subtitle, 'Ana’s meeting is still going · 1 still waiting');
-    expect(up.events.single.targetId, 'ana');
-    expect(up.events.single.actorId, isNull); // for everyone, the admin included
-    expect(e.checkTime(t0.add(min(31))).events, isEmpty); // only once
+    // (announced on its own, every minute — see the over-time test below).
+    List<String> kinds(DateTime at) => [for (final x in e.checkTime(at).events) x.kind];
+    expect(kinds(t0.add(min(25))), ['over_time']);
+    expect(kinds(t0.add(min(29))), ['over_time']);
+    final up = e.checkTime(t0.add(min(30))).events.singleWhere((x) => x.kind == 'time_up');
+    expect(up.subtitle, 'Ana’s meeting is still going · 1 still waiting');
+    expect(up.targetId, 'ana');
+    expect(up.actorId, isNull); // for everyone, the admin included
+    expect(kinds(t0.add(min(31))), isNot(contains('time_up'))); // only once
 
     // Extending the window arms it again for the new end.
     e.apply('host', {'t': 'set_window', 'from': t0.millisecondsSinceEpoch, 'minutes': 60}, t0.add(min(31)));
-    expect(e.checkTime(t0.add(min(45))).events, isEmpty);
-    expect(e.checkTime(t0.add(min(60))).events.single.kind, 'time_up');
+    expect(kinds(t0.add(min(45))), isNot(contains('time_up')));
+    expect(kinds(t0.add(min(60))), contains('time_up'));
   });
 
-  test('a meeting running past the time asked for is announced once, to the admin and that guest', () {
+  test('a meeting running past the time asked for is announced to the admin and that guest, then every minute', () {
     final e = engine(minutes: 120);
     e.apply('ana', {'t': 'join', 'minutes': 15}, t0);
     e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
     final start = t0.add(min(2));
     e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, start);
-    expect(e.activeDueAt, start.add(min(15)));
+    final due = start.add(min(15));
+    expect(e.activeDueAt, due);
+    expect(e.nextOverTimeAt, due);
 
     // Not a second early.
-    expect(e.checkTime(start.add(min(15)).subtract(const Duration(seconds: 1))).events, isEmpty);
-    final over = e.checkTime(start.add(min(15)));
-    final event = over.events.single;
+    expect(e.checkTime(due.subtract(const Duration(seconds: 1))).events, isEmpty);
+    final event = e.checkTime(due).events.single;
     expect(event.kind, 'over_time');
     expect(event.targetId, 'ana'); // the guest it's about (the admin hears it too)
     expect(event.actorId, isNull);
     expect(event.title, 'Ana’s meeting is over time');
     expect(event.subtitle, 'Asked for 15m');
-    // Only once, however long it runs on.
-    expect(e.checkTime(start.add(min(16))).events, isEmpty);
-    expect(e.checkTime(start.add(min(40))).events, isEmpty);
+    expect(e.nextOverTimeAt, due.add(min(1)));
 
-    // Given more time, it's announced again when that runs out too.
-    e.apply('host', {'t': 'edit', 'id': idOf(e, 'ana'), 'minutes': 45}, start.add(min(41)));
+    // Nothing more within the minute; then a reminder each minute.
+    expect(e.checkTime(due.add(const Duration(seconds: 59))).events, isEmpty);
+    expect(e.checkTime(due.add(min(1))).events.single.title, 'Ana’s meeting is 1 min over time');
+    expect(e.checkTime(due.add(min(1))).events, isEmpty); // once each
+    expect(e.checkTime(due.add(min(2))).events.single.title, 'Ana’s meeting is 2 min over time');
+    expect(e.nextOverTimeAt, due.add(min(3)));
+
+    // Reminders missed (the admin's phone asleep) come as one: the latest.
+    final late = e.checkTime(due.add(min(9)).add(const Duration(seconds: 20))).events;
+    expect(late.single.title, 'Ana’s meeting is 9 min over time');
+    expect(e.nextOverTimeAt, due.add(min(10)));
+
+    // Given more time, the reminders stop, and start over when that runs out.
+    e.apply('host', {'t': 'edit', 'id': idOf(e, 'ana'), 'minutes': 45}, due.add(min(10)));
+    expect(e.nextOverTimeAt, start.add(min(45)));
     expect(e.checkTime(start.add(min(44))).events, isEmpty);
-    expect(e.checkTime(start.add(min(45))).events.single.kind, 'over_time');
+    expect(e.checkTime(start.add(min(45))).events.single.title, 'Ana’s meeting is over time');
 
     // The next guest, called in as Ana's meeting ends, has their own.
     e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, start.add(min(46)));
     expect(e.state.active?.member.id, 'ben');
     expect(e.activeDueAt, start.add(min(56)));
+    expect(e.nextOverTimeAt, start.add(min(56)));
     expect(e.checkTime(start.add(min(55))).events, isEmpty);
     final benOver = e.checkTime(start.add(min(56))).events.single;
-    expect((benOver.kind, benOver.targetId), ('over_time', 'ben'));
+    expect((benOver.kind, benOver.targetId, benOver.title), ('over_time', 'ben', 'Ben’s meeting is over time'));
+
+    // Completed: no more reminders.
+    e.apply('host', {'t': 'finish', 'id': idOf(e, 'ben')}, start.add(min(57)));
+    expect(e.nextOverTimeAt, isNull);
+    expect(e.checkTime(start.add(min(70))).events, isEmpty);
+  });
+
+  test('over-time reminders buzz a little longer each time, up to a limit', () {
+    final lengths = [for (var r = 1; r <= 9; r++) OverTime.buzzFor(r)];
+    expect(lengths.first, 300); // a slight buzz first
+    for (var i = 1; i < OverTime.buzzMs.length; i++) {
+      expect(lengths[i], greaterThan(lengths[i - 1]));
+    }
+    expect(lengths.skip(OverTime.buzzMs.length - 1).toSet(), {OverTime.buzzMs.last});
+    final due = DateTime(2026, 12, 4, 10);
+    expect(OverTime.dueBy(due, due.subtract(const Duration(seconds: 1))), 0);
+    expect(OverTime.dueBy(due, due), 1);
+    expect(OverTime.dueBy(due, due.add(const Duration(seconds: 119))), 2);
+    expect(OverTime.at(due, 3), due.add(min(2)));
   });
 
   test('a meeting finished within its time is never announced as over', () {
@@ -327,12 +360,15 @@ void main() {
     expect(e.checkTime(t0.add(min(30))).events, isEmpty);
   });
 
-  test('a restored room doesn’t re-announce a meeting that was already over time', () {
+  test('a restored room doesn’t replay over-time reminders it missed; it carries on from the next', () {
     final e = engine(minutes: 120);
     e.apply('ana', {'t': 'join', 'minutes': 5}, t0);
     e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
-    final restored = RoomEngine(e.state, now: t0.add(min(9)));
-    expect(restored.checkTime(t0.add(min(10))).events, isEmpty);
+    // Closed, and reopened 4½ minutes into the overrun.
+    final restored = RoomEngine(RoomState.fromJson(e.state.toJson()), now: t0.add(min(9)).add(const Duration(seconds: 30)));
+    expect(restored.checkTime(t0.add(min(9)).add(const Duration(seconds: 59))).events, isEmpty);
+    expect(restored.nextOverTimeAt, t0.add(min(10)));
+    expect(restored.checkTime(t0.add(min(10))).events.single.title, 'Ana’s meeting is 5 min over time');
   });
 
   test('time running out with nobody in the queue is not announced', () {

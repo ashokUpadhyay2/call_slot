@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' show max;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/cupertino.dart';
@@ -9,7 +10,9 @@ import 'package:flutter/services.dart';
 import 'app_controller.dart';
 import 'core/background_hosting.dart';
 import 'core/format.dart';
+import 'core/haptics.dart';
 import 'core/notifications.dart';
+import 'core/over_time.dart';
 import 'core/sounds.dart';
 import 'models/member.dart';
 import 'models/room_event.dart';
@@ -47,9 +50,16 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
   /// The end of availability a "time's up" notification is scheduled for.
   DateTime? _timeUpScheduledFor;
 
-  /// When an "over time" notification is scheduled for (the meeting in
-  /// progress reaching the time asked for), if one is.
-  DateTime? _overTimeScheduledFor;
+  /// The over-time reminders scheduled ahead (see [_scheduleOverTime]): for
+  /// which meeting (and length asked for), and up to which reminder.
+  ({String key, int last})? _overTimeAhead;
+
+  /// The meeting [_scheduleOverTime] last planned for, while in the
+  /// background (null: none to plan for).
+  String? _overTimePlannedFor;
+
+  /// The room being watched for its meeting changing while in the background.
+  RoomSession? _watched;
 
   AppController get c => widget.controller;
 
@@ -81,6 +91,7 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _watchMeeting(null);
     c.removeListener(_applyAppearance);
     for (final s in _subs) {
       s.cancel();
@@ -111,7 +122,8 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
       case AppLifecycleState.resumed when !_foreground:
         _foreground = true;
         _timeUpScheduledFor = null;
-        _overTimeScheduledFor = null;
+        _overTimeAhead = null;
+        _watchMeeting(null);
         c.notifier.clear();
       case AppLifecycleState.hidden || AppLifecycleState.paused when _foreground:
         _foreground = false;
@@ -132,6 +144,7 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     final n = c.notifier;
     unawaited(_scheduleTimeUp());
     unawaited(_scheduleOverTime());
+    _watchMeeting(s);
     if (s.isHost) {
       unawaited(BackgroundHosting.isRunning().then((up) {
         if (up || _foreground) return;
@@ -229,57 +242,92 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     );
   }
 
-  /// What the "over time" alert says, to the admin or to the guest in it.
-  (String, String) _overTimeText(RoomSession s, RoomState st, QueueEntry a) {
+  /// What over-time reminder number [reminder] says, to the admin or to the
+  /// guest in the meeting.
+  (String, String) _overTimeText(RoomSession s, RoomState st, QueueEntry a, int reminder) {
     final asked = fmtMinutes(a.minutes);
+    final over = OverTime.overBy(reminder);
     if (s.isHost) {
-      return ('${a.member.firstName}’s meeting is over time', 'They asked for $asked. Swipe it complete when you’re done.');
+      return ('${a.member.firstName}’s meeting is $over', 'They asked for $asked. Swipe it complete when you’re done.');
     }
-    return ('Your meeting is over time', 'You asked ${meetingLabel(st)} for $asked — time to wrap up.');
+    return ('Your meeting is $over', 'You asked ${meetingLabel(st)} for $asked — time to wrap up.');
   }
 
-  /// Before the app may be suspended: a notification for when the meeting in
-  /// progress reaches the time asked for, if this device is in it (the admin,
-  /// or the guest meeting). An Android admin's app keeps running in the
-  /// background and announces it live instead. Also called when a meeting
-  /// starts or ends while in the background, to move or drop it.
+  static String _meetingKey(QueueEntry a) => '${a.id}:${a.minutes}';
+
+  /// While in the background, follows the meeting in progress: when it ends,
+  /// the next one starts, or it's given more time, the reminders scheduled
+  /// ahead are moved (or dropped) to match.
+  void _watchMeeting(RoomSession? s) {
+    _watched?.removeListener(_onMeetingChange);
+    _watched = s;
+    s?.addListener(_onMeetingChange);
+  }
+
+  void _onMeetingChange() {
+    final a = _watched?.state?.active;
+    if (_foreground || (a == null ? null : _meetingKey(a)) == _overTimePlannedFor) return;
+    unawaited(_scheduleOverTime());
+  }
+
+  /// Before the app may be suspended: the over-time reminders for the meeting
+  /// in progress, if this device is in it (the admin, or the guest meeting),
+  /// scheduled ahead from the next one due. An Android admin's app keeps
+  /// running in the background and announces them live instead. Called again
+  /// whenever the meeting changes while in the background (see
+  /// [_watchMeeting]), to move or drop them.
   Future<void> _scheduleOverTime() async {
     final s = c.session;
     final st = s?.state;
     final a = st?.active;
     final started = a?.startedAt;
     final n = c.notifier;
-    DateTime? at;
+    _overTimePlannedFor = a == null ? null : _meetingKey(a);
+    DateTime? due;
     if (s != null && a != null && started != null && s.status != LinkStatus.ended && (s.isHost || a.member.id == s.selfId)) {
-      at = s.toLocal(started.add(Duration(minutes: a.minutes)));
+      due = s.toLocal(started.add(Duration(minutes: a.minutes)));
     }
     final live = s != null && s.isHost && Platform.isAndroid && await BackgroundHosting.isRunning();
-    if (at == null || live || !at.isAfter(DateTime.now().add(const Duration(seconds: 5)))) {
-      if (_overTimeScheduledFor != null) await n.cancel(Alert.overTime);
-      _overTimeScheduledFor = null;
+    if (due == null || live) {
+      if (_overTimeAhead != null) await n.cancelScheduledOverTime();
+      _overTimeAhead = null;
       return;
     }
-    final (title, body) = _overTimeText(s!, st!, a!);
-    _overTimeScheduledFor = at;
-    await n.schedule(Alert.overTime, at, title, body);
+    // One due in the next few seconds is announced live.
+    final first = OverTime.dueBy(due, DateTime.now().add(const Duration(seconds: 5))) + 1;
+    final reminders = <({int reminder, DateTime at, String title, String body})>[];
+    for (var r = first; r < first + Notifier.overTimeAhead; r++) {
+      final (title, body) = _overTimeText(s!, st!, a!, r);
+      reminders.add((reminder: r, at: OverTime.at(due, r), title: title, body: body));
+    }
+    _overTimeAhead = (key: _meetingKey(a!), last: reminders.last.reminder);
+    await n.scheduleOverTime(reminders);
   }
 
-  /// The meeting in progress ran past the time its guest asked for. The
-  /// admin and that guest feel a short buzz and get a notification (the
-  /// timeline turns its bar orange at the same moment); others aren't told.
+  /// The meeting in progress ran past the time its guest asked for (and
+  /// again every minute after; see [OverTime]). The admin and that guest
+  /// feel a buzz that grows longer each time and get a notification (the
+  /// timeline turns its bar orange at the first); others aren't told.
   void _onOverTime(RoomEvent e, RoomSession s) {
     final st = s.state;
     if (st == null || (!s.isHost && e.targetId != s.selfId)) return;
     final a = st.active;
-    final (title, body) = a != null && a.member.id == e.targetId
-        ? _overTimeText(s, st, a)
-        : (e.title, e.subtitle ?? '');
-    unawaited(_shortBuzz());
-    final scheduled = _overTimeScheduledFor;
-    _overTimeScheduledFor = null;
-    // The one scheduled for this moment already went off.
-    final covered = scheduled != null && !DateTime.now().isBefore(scheduled.subtract(const Duration(seconds: 30)));
-    if (!covered) unawaited(c.notifier.show(Alert.overTime, title, body));
+    final mine = a != null && a.member.id == e.targetId && a.startedAt != null;
+    // Which reminder this is, counted here the same way the admin's phone
+    // does (with a little slack for the two clocks).
+    final reminder = !mine
+        ? 1
+        : max(1, OverTime.dueBy(a.startedAt!.add(Duration(minutes: a.minutes)), s.now().add(const Duration(seconds: 2))));
+    final (title, body) = mine ? _overTimeText(s, st, a, reminder) : (e.title, e.subtitle ?? '');
+    if (!_foreground) {
+      // Already scheduled ahead, and going off about now.
+      final ahead = _overTimeAhead;
+      final covered = mine && ahead != null && ahead.key == _meetingKey(a) && reminder <= ahead.last;
+      if (!covered) unawaited(c.notifier.showOverTime(reminder, title, body));
+      return;
+    }
+    unawaited(Haptics.buzz(OverTime.buzzFor(reminder)));
+    unawaited(c.notifier.showOverTime(reminder, title, body, quiet: true));
     Island.show(
       rootOverlay,
       title: title,
@@ -287,15 +335,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
       icon: CupertinoIcons.timer,
       hold: const Duration(seconds: 5),
     );
-  }
-
-  /// One short buzz: noticeable, but lighter than the "time's up" alarm.
-  Future<void> _shortBuzz() async {
-    if (Platform.isAndroid) {
-      await HapticFeedback.vibrate();
-    } else {
-      await HapticFeedback.heavyImpact();
-    }
   }
 
   /// Three firm taps, so the alert is felt with the phone in a pocket.
@@ -349,9 +388,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     }
     // The admin changed their hours while we're away: move the reminder.
     if (e.kind == 'window' && !_foreground) unawaited(_scheduleTimeUp());
-    // A meeting started or ended while we're away: move (or drop) the
-    // "over time" reminder, so it never goes off for a meeting that's done.
-    if ((e.kind == 'started' || e.kind == 'finished') && !_foreground) unawaited(_scheduleOverTime());
     final mine = e.actorId == s.selfId;
     final aboutMe = e.targetId == s.selfId;
     // Chimes for the people involved: the guest it's about, and the admin.

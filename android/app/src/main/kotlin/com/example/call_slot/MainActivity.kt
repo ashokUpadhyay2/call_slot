@@ -3,9 +3,13 @@ package com.example.call_slot
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -60,6 +64,41 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Vibrations of a set length, e.g. the over-time reminders that grow
+        // longer each minute (see lib/core/haptics.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "call_slot/haptics")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "vibrate" -> result.success(vibrate((call.argument<Int>("ms") ?: 0).toLong()))
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** One buzz of [ms] milliseconds. False if this phone can't vibrate. */
+    private fun vibrate(ms: Long): Boolean {
+        if (ms <= 0) return false
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) return false
+        // As a notification would: felt with touch vibration turned off, and
+        // quiet when the phone is set to silent.
+        val usage = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE), usage)
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(ms, usage)
+        }
+        return true
     }
 
     override fun onResume() {

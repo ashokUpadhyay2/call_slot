@@ -3,6 +3,7 @@ import '../models/room_event.dart';
 import '../models/room_state.dart';
 import 'format.dart';
 import 'ids.dart';
+import 'over_time.dart';
 
 class EngineResult {
   const EngineResult({this.changed = false, this.events = const [], this.error});
@@ -23,7 +24,9 @@ class EngineResult {
 ///  * Only the admin starts meetings and marks them complete.
 ///  * Guests can trade places with each other, but only when both agree.
 ///    When the queue is full, a guest outside it can ask for someone's slot.
-///  * The admin can note a tentative next meeting for anyone they've met.
+///  * When a meeting ends, the next person in line goes straight in.
+///  * A meeting running past the time asked for is announced to the admin
+///    and that guest, again every minute until it ends (see [OverTime]).
 ///  * When the admin's available time runs out with people still in the
 ///    room's queue, everyone involved is told (see [checkTime]).
 class RoomEngine {
@@ -32,10 +35,14 @@ class RoomEngine {
     final at = now ?? DateTime.now();
     // A room restored after its time ran out has nothing left to announce.
     if (initial.hasEnded(at)) _timeUpFor = initial.availableUntil;
-    // Nor does a meeting that was already over its time when the room closed.
+    // A meeting already over its time when the room closed picks up its
+    // reminders from the next one due, without repeating the missed ones.
     final a = initial.active;
     final due = activeDueAt;
-    if (a != null && due != null && !at.isBefore(due)) _overTimeFor = _overTimeKey(a);
+    if (a != null && due != null && !at.isBefore(due)) {
+      _overTimeFor = _overTimeKey(a);
+      _overTimeSent = OverTime.dueBy(due, at);
+    }
   }
 
   RoomState _state;
@@ -44,8 +51,10 @@ class RoomEngine {
   /// The end of availability that [checkTime] last announced.
   DateTime? _timeUpFor;
 
-  /// The meeting (and length asked for) [checkTime] last said had run over.
+  /// The meeting (and length asked for) [checkTime] last said had run over,
+  /// and how many reminders about it have gone out.
   String? _overTimeFor;
+  int _overTimeSent = 0;
 
   /// Asking for more time and running past that too is announced again.
   static String _overTimeKey(QueueEntry a) => '${a.id}:${a.minutes}';
@@ -55,6 +64,16 @@ class RoomEngine {
     final a = _state.active;
     final started = a?.startedAt;
     return started?.add(Duration(minutes: a!.minutes));
+  }
+
+  /// When the next over-time reminder for the meeting in progress is due:
+  /// [activeDueAt] for the first, then every [OverTime.every].
+  DateTime? get nextOverTimeAt {
+    final a = _state.active;
+    final due = activeDueAt;
+    if (a == null || due == null) return null;
+    final sent = _overTimeFor == _overTimeKey(a) ? _overTimeSent : 0;
+    return OverTime.at(due, sent + 1);
   }
 
   static const int minMinutes = 1;
@@ -519,10 +538,12 @@ class RoomEngine {
   // ---------------------------------------------------------------------------
   // Time
 
-  /// Call regularly (the host does, right when a meeting reaches its time and
-  /// when availability ends). Returns, once each:
+  /// Call regularly (the host does, right when each reminder is due and when
+  /// availability ends). Returns:
   ///  * `over_time` when the meeting in progress runs past the time its
-  ///    guest asked for — for the admin and that guest (see [activeDueAt]);
+  ///    guest asked for — for the admin and that guest — and again every
+  ///    [OverTime.every] until it ends (see [nextOverTimeAt]). Reminders
+  ///    missed while the host was asleep collapse into the latest one;
   ///  * `time_up` once the admin's available time is over while someone is
   ///    still in a meeting or waiting — for everyone, once per window.
   EngineResult checkTime(DateTime now) {
@@ -533,13 +554,19 @@ class RoomEngine {
   RoomEvent? _checkOverTime(DateTime now) {
     final a = _state.active;
     final due = activeDueAt;
-    if (a == null || due == null || now.isBefore(due)) return null;
+    if (a == null || due == null) return null;
+    final reminder = OverTime.dueBy(due, now);
+    if (reminder == 0) return null;
     final key = _overTimeKey(a);
-    if (_overTimeFor == key) return null;
-    _overTimeFor = key;
+    if (_overTimeFor != key) {
+      _overTimeFor = key;
+      _overTimeSent = 0;
+    }
+    if (reminder <= _overTimeSent) return null;
+    _overTimeSent = reminder;
     return RoomEvent(
       kind: 'over_time',
-      title: '${a.member.firstName}’s meeting is over time',
+      title: '${a.member.firstName}’s meeting is ${OverTime.overBy(reminder)}',
       subtitle: 'Asked for ${fmtMinutes(a.minutes)}',
       targetId: a.member.id,
     );
