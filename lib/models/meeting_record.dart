@@ -14,6 +14,7 @@ class MeetingRecord {
     required this.minutes,
     required this.startedAt,
     required this.endedAt,
+    this.agenda = '',
     this.note = '',
     this.next = '',
   });
@@ -24,6 +25,9 @@ class MeetingRecord {
   final String guestName;
   final String roomName;
   final String meetingWith;
+
+  /// The room's agenda (e.g. "Technical Discussions"); may be empty.
+  final String agenda;
 
   /// Time the guest asked for.
   final int minutes;
@@ -47,6 +51,7 @@ class MeetingRecord {
         guestName: e.member.name,
         roomName: room.name,
         meetingWith: room.meetingWith.trim().isEmpty ? room.host.name : room.meetingWith,
+        agenda: room.agenda.trim(),
         minutes: e.minutes,
         startedAt: e.startedAt!.subtract(clockOffset),
         endedAt: e.endedAt!.subtract(clockOffset),
@@ -60,6 +65,7 @@ class MeetingRecord {
         guestName: guestName,
         roomName: roomName,
         meetingWith: meetingWith,
+        agenda: agenda,
         minutes: minutes,
         startedAt: startedAt,
         endedAt: endedAt,
@@ -73,6 +79,7 @@ class MeetingRecord {
         'g': guestName,
         'r': roomName,
         'w': meetingWith,
+        if (agenda.isNotEmpty) 'ag': agenda,
         'min': minutes,
         'st': startedAt.millisecondsSinceEpoch,
         'en': endedAt.millisecondsSinceEpoch,
@@ -86,6 +93,7 @@ class MeetingRecord {
         guestName: (j['g'] as String?) ?? 'Guest',
         roomName: (j['r'] as String?) ?? '',
         meetingWith: (j['w'] as String?) ?? '',
+        agenda: (j['ag'] as String?) ?? '',
         minutes: (j['min'] as num?)?.toInt() ?? 0,
         startedAt: _dt(j['st']),
         endedAt: _dt(j['en']),

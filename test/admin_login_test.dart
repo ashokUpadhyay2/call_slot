@@ -58,21 +58,23 @@ void main() {
   test('rooms the admin opens are remembered for next time, most recent first', () async {
     final c = await fresh();
     await c.loginAdmin(name: 'Priya', username: kAdminUsername, password: kAdminPassword);
-    await c.hostRoom(name: '1:1s with Priya', meetingWith: 'Priya', availableMinutes: 90);
+    await c.hostRoom(name: '1:1s with Priya', agenda: 'Technical Discussions', availableMinutes: 90);
     await c.leaveSession();
-    await c.hostRoom(name: 'Design reviews', meetingWith: 'Priya', availableMinutes: 60);
+    await c.hostRoom(name: 'Design reviews', availableMinutes: 60);
     await c.leaveSession();
-    await c.hostRoom(name: '1:1S WITH PRIYA ', meetingWith: 'Priya Sharma', availableMinutes: 120);
+    await c.hostRoom(name: '1:1S WITH PRIYA ', agenda: ' Admin Discussions ', availableMinutes: 120);
     await c.leaveSession();
 
     expect(c.savedRooms.map((r) => r.name), ['1:1S WITH PRIYA', 'Design reviews']);
     expect(c.savedRooms.first.minutes, 120);
-    expect(c.savedRooms.first.meetingWith, 'Priya Sharma');
+    expect(c.savedRooms.first.agenda, 'Admin Discussions');
+    expect(c.savedRooms.last.agenda, '');
 
     // Survives a restart; and can be forgotten.
     final again = AppController();
     await again.init();
     expect(again.savedRooms.length, 2);
+    expect(again.savedRooms.first.agenda, 'Admin Discussions');
     await again.forgetRoom(again.savedRooms.last);
     expect(again.savedRooms.map((r) => r.name), ['1:1S WITH PRIYA']);
   });

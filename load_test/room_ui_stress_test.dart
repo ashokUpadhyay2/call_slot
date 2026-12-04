@@ -174,7 +174,8 @@ Future<Fixture> _buildRoom({required bool asGuest}) async {
   f.host = await HostSession.create(
     self: _admin,
     name: 'Weekly 1:1s with Priya Sharma (Platform Engineering)',
-    meetingWith: 'Priya Sharma · Engineering Manager, Platform',
+    // A long agenda: the header and room menu have to cope with it.
+    agenda: 'Management Discussions: Q3 planning, hiring and the platform roadmap',
     availableMinutes: 720,
     log: asGuest ? null : f.app.meetingLog,
     advertise: false,

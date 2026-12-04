@@ -31,6 +31,7 @@ import '../widgets/transitions.dart';
 import 'history_screen.dart';
 import 'onboarding_screen.dart';
 import 'room_screen.dart';
+import 'room_widgets.dart' show agendaLine;
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -143,7 +144,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final s = await app.hostRoom(
         name: r.name,
-        meetingWith: r.meetingWith,
+        agenda: r.agenda,
         availableFrom: r.availableFrom,
         availableMinutes: r.availableMinutes,
       );
@@ -743,9 +744,10 @@ class _RoomCard extends StatelessWidget {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                room.meetingWith.isEmpty
-                                    ? 'with ${room.hostName}'
-                                    : 'with ${room.meetingWith}',
+                                agendaLine(
+                                  room.agenda,
+                                  room.meetingWith.isEmpty ? room.hostName : room.meetingWith,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: T.caption,

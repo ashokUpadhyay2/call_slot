@@ -307,7 +307,7 @@ class AppController extends ChangeNotifier {
   Future<HostSession> hostRoom({
     String name = '',
     String emoji = '💬',
-    String meetingWith = '',
+    String agenda = '',
     DateTime? availableFrom,
     int availableMinutes = 120,
     RoomState? restore,
@@ -318,7 +318,7 @@ class AppController extends ChangeNotifier {
       self: profile!,
       name: name,
       emoji: emoji,
-      meetingWith: meetingWith,
+      agenda: agenda,
       availableFrom: availableFrom,
       availableMinutes: availableMinutes,
       restore: restore,
@@ -329,7 +329,7 @@ class AppController extends ChangeNotifier {
     if (restore == null && name.trim().isNotEmpty) {
       await _rememberRoom(SavedRoom(
         name: name.trim(),
-        meetingWith: meetingWith.trim(),
+        agenda: agenda.trim(),
         minutes: availableMinutes,
         usedAt: DateTime.now(),
       ));

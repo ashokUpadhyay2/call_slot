@@ -50,7 +50,7 @@ void main() {
     await t.tap(find.text('Create a room'));
     await pumpFor(t, const Duration(milliseconds: 1200));
     await t.enterText(find.byType(EditableText).at(0), 'Weekly 1:1s with Priya');
-    await t.enterText(find.byType(EditableText).at(1), 'Priya Sharma · Engineering Manager');
+    await t.tap(find.text('Management Discussions')); // agenda preset
     FocusManager.instance.primaryFocus?.unfocus();
     await pumpFor(t, const Duration(milliseconds: 600));
     await t.ensureVisible(find.text('Create room'));

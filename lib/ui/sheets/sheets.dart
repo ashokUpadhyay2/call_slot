@@ -177,15 +177,22 @@ Future<bool> confirmGlass(
 class CreateRoomResult {
   const CreateRoomResult(
     this.name,
-    this.meetingWith,
+    this.agenda,
     this.availableFrom,
     this.availableMinutes,
   );
   final String name;
-  final String meetingWith;
+  final String agenda;
   final DateTime availableFrom;
   final int availableMinutes;
 }
+
+/// Agendas offered with one tap when opening a room.
+const kAgendaPresets = [
+  'Technical Discussions',
+  'Admin Discussions',
+  'Management Discussions',
+];
 
 /// Opens a room. The admin's earlier rooms are offered (and the most recent
 /// one, or [initial], filled in), so a regular room only needs its time.
@@ -201,7 +208,7 @@ class CreateRoomSheet extends StatefulWidget {
 
 class _CreateRoomSheetState extends State<CreateRoomSheet> {
   final _name = TextEditingController();
-  final _with = TextEditingController();
+  final _agenda = TextEditingController();
   AvailabilityChoice _window = AvailabilityChoice.now(120);
   List<SavedRoom> _saved = const [];
   String? _picked;
@@ -209,35 +216,40 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
   @override
   void initState() {
     super.initState();
-    final app = AppScope.read(context);
-    _saved = app.savedRooms;
+    _saved = AppScope.read(context).savedRooms;
     final start = widget.initial ?? _saved.firstOrNull;
-    if (start != null) {
-      _use(start);
-    } else {
-      _with.text = app.profile?.name ?? '';
-    }
+    if (start != null) _use(start);
   }
 
   void _use(SavedRoom r) {
     _name.text = r.name;
-    _with.text = r.meetingWith.isNotEmpty
-        ? r.meetingWith
-        : (AppScope.read(context).profile?.name ?? '');
+    _agenda.text = r.agenda;
     _window = _window.copyWith(minutes: r.minutes);
     _picked = r.key;
   }
 
   void _newRoom() {
     _name.clear();
-    _with.text = AppScope.read(context).profile?.name ?? '';
+    _agenda.clear();
     _picked = null;
   }
+
+  /// Fills the agenda with [preset], or clears it if it's already that.
+  void _usePreset(String preset) {
+    final text = _isPreset(preset) ? '' : preset;
+    _agenda.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  bool _isPreset(String preset) =>
+      _agenda.text.trim().toLowerCase() == preset.toLowerCase();
 
   @override
   void dispose() {
     _name.dispose();
-    _with.dispose();
+    _agenda.dispose();
     super.dispose();
   }
 
@@ -249,7 +261,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
     final w = _window.resolve(DateTime.now());
     Navigator.pop(
       context,
-      CreateRoomResult(_name.text.trim(), _with.text.trim(), w.from, w.minutes),
+      CreateRoomResult(_name.text.trim(), _agenda.text.trim(), w.from, w.minutes),
     );
   }
 
@@ -309,14 +321,29 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
           textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 14),
-        Text('WHO ARE PEOPLE MEETING?', style: T.overline),
+        Text('AGENDA', style: T.overline),
         const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final p in kAgendaPresets)
+              ChipButton(
+                label: p,
+                selected: _isPreset(p),
+                shrinkToFit: true,
+                onTap: () => setState(() => _usePreset(p)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
         GlassField(
-          controller: _with,
-          hint: 'e.g. Priya (Manager)',
-          icon: CupertinoIcons.person_crop_circle,
-          maxLength: 40,
-          textCapitalization: TextCapitalization.words,
+          controller: _agenda,
+          hint: 'Or type your own',
+          icon: CupertinoIcons.list_bullet,
+          maxLength: 60,
+          textCapitalization: TextCapitalization.sentences,
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 20),
         AvailabilityPicker(
@@ -1662,6 +1689,7 @@ class RoomMenuSheet extends StatelessWidget {
                   ),
                   Text(
                     [
+                      if (st.agenda.trim().isNotEmpty) st.agenda.trim(),
                       if (st.meetingWith.isNotEmpty) 'with ${st.meetingWith}',
                       'admin: ${st.host.firstName}',
                     ].join(' · '),

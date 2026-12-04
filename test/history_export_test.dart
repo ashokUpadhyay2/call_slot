@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final now = DateTime(2026, 12, 2, 15, 0);
-  MeetingRecord rec(String id, DateTime start, int tookMin, {int asked = 15, String name = 'Ana', String next = '', String note = ''}) =>
+  MeetingRecord rec(String id, DateTime start, int tookMin, {int asked = 15, String name = 'Ana', String next = '', String note = '', String agenda = ''}) =>
       MeetingRecord(
         id: id,
         guestId: 'g-$id',
@@ -16,6 +16,7 @@ void main() {
         endedAt: start.add(Duration(minutes: tookMin)),
         next: next,
         note: note,
+        agenda: agenda,
       );
 
   test('periods count whole days back from today', () {
@@ -49,13 +50,13 @@ void main() {
   test('CSV quotes what needs it and defuses formulas', () {
     final csv = meetingsCsv([
       rec('1', DateTime(2026, 12, 1, 9, 5), 17, name: '=HYPERLINK("x")', note: 'Promo, "big" one'),
-      rec('2', DateTime(2026, 12, 1, 10, 0), 12, name: 'Ben', next: 'Tomorrow evening · Wed 2 Dec'),
+      rec('2', DateTime(2026, 12, 1, 10, 0), 12, name: 'Ben', next: 'Tomorrow evening · Wed 2 Dec', agenda: 'Technical Discussions'),
     ]);
     expect(csv.startsWith('﻿'), isTrue);
     final lines = csv.substring(1).split('\r\n');
-    expect(lines.first, 'Date,Start,End,Duration (min),Asked for (min),Over (+) / under (-) (min),Guest,Meeting with,Room,Topic,Next meeting');
-    expect(lines[1], '2026-12-01,09:05,09:22,17.0,15,2.0,"\'=HYPERLINK(""x"")",Priya,1:1s,"Promo, ""big"" one",');
-    expect(lines[2], '2026-12-01,10:00,10:12,12.0,15,-3.0,Ben,Priya,1:1s,,Tomorrow evening · Wed 2 Dec');
+    expect(lines.first, 'Date,Start,End,Duration (min),Asked for (min),Over (+) / under (-) (min),Guest,Meeting with,Room,Agenda,Topic,Next meeting');
+    expect(lines[1], '2026-12-01,09:05,09:22,17.0,15,2.0,"\'=HYPERLINK(""x"")",Priya,1:1s,,"Promo, ""big"" one",');
+    expect(lines[2], '2026-12-01,10:00,10:12,12.0,15,-3.0,Ben,Priya,1:1s,Technical Discussions,,Tomorrow evening · Wed 2 Dec');
     expect(lines.last, ''); // ends with a line break
   });
 }

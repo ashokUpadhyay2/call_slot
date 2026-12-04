@@ -41,7 +41,7 @@ void main() {
     final host = await HostSession.create(
       self: const Member(id: 'bot-priya', name: 'Priya Sharma'),
       name: 'Weekly 1:1s with Priya',
-      meetingWith: 'Priya Sharma · Engineering Manager',
+      agenda: 'Technical Discussions',
       availableMinutes: 600,
       log: MeetingLog(),
       advertise: false,

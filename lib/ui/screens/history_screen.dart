@@ -181,6 +181,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             personKey(r).contains(q) ||
             roomKey(r).contains(q) ||
             r.note.toLowerCase().contains(q) ||
+            r.agenda.toLowerCase().contains(q) ||
             r.meetingWith.toLowerCase().contains(q));
     final shown = [for (final r in inRoom) if (passes(r, _filter)) r]
       ..sort((a, b) => _filter.oldestFirst ? a.startedAt.compareTo(b.startedAt) : b.startedAt.compareTo(a.startedAt));
@@ -948,6 +949,7 @@ class _TimelineRow extends StatelessWidget {
     final meta = [
       if (!own && r.meetingWith.isNotEmpty) 'with ${r.meetingWith}',
       if (showRoom || own) r.roomName,
+      r.agenda,
     ].where((x) => x.isNotEmpty).join(' · ');
     return Pressable(
       onTap: onPlanNext == null ? null : () => onPlanNext!(r),

@@ -169,6 +169,7 @@ class RoomState {
     required this.name,
     required this.emoji,
     required this.meetingWith,
+    this.agenda = '',
     required this.host,
     required this.createdAt,
     required this.availableFrom,
@@ -184,8 +185,13 @@ class RoomState {
   final String name;
   final String emoji;
 
-  /// Who people are lining up to talk to (e.g. "Priya · Manager").
+  /// Who people are lining up to talk to (e.g. "Priya · Manager"). Rooms
+  /// no longer ask for it (they show the admin); kept for older rooms.
   final String meetingWith;
+
+  /// What the room's meetings are about (e.g. "Technical Discussions"),
+  /// set when the room is opened. May be empty.
+  final String agenda;
 
   /// The admin running the room.
   final Member host;
@@ -300,6 +306,7 @@ class RoomState {
     String? name,
     String? emoji,
     String? meetingWith,
+    String? agenda,
     Member? host,
     DateTime? availableFrom,
     int? availableMinutes,
@@ -314,6 +321,7 @@ class RoomState {
         name: name ?? this.name,
         emoji: emoji ?? this.emoji,
         meetingWith: meetingWith ?? this.meetingWith,
+        agenda: agenda ?? this.agenda,
         host: host ?? this.host,
         createdAt: createdAt,
         availableFrom: availableFrom ?? this.availableFrom,
@@ -330,6 +338,7 @@ class RoomState {
         'name': name,
         'emoji': emoji,
         'with': meetingWith,
+        if (agenda.isNotEmpty) 'agenda': agenda,
         'host': host.toJson(),
         'c': createdAt.millisecondsSinceEpoch,
         'af': availableFrom.millisecondsSinceEpoch,
@@ -350,6 +359,7 @@ class RoomState {
       name: j['name'] as String,
       emoji: (j['emoji'] as String?) ?? '💬',
       meetingWith: (j['with'] as String?) ?? '',
+      agenda: j['agenda'] is String ? j['agenda'] as String : '',
       host: Member.fromJson(Map<String, dynamic>.from(j['host'] as Map)),
       createdAt: created,
       // Rooms saved by older versions had no window: treat them as open for

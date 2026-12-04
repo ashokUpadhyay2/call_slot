@@ -30,6 +30,10 @@ import '../widgets/swipe_to_complete.dart';
 
 String meetingLabel(RoomState st) => st.meetingWith.trim().isEmpty ? st.host.firstName : st.meetingWith.trim();
 
+/// "Technical Discussions · with Priya", or just "with Priya" without an agenda.
+String agendaLine(String agenda, String withWhom) =>
+    [if (agenda.trim().isNotEmpty) agenda.trim(), 'with $withWhom'].join(' · ');
+
 bool _use24h(BuildContext context) => MediaQuery.alwaysUse24HourFormatOf(context);
 
 /// "3:00 – 5:00 PM" in this device's clock.
@@ -67,7 +71,8 @@ class RoomHeader extends StatelessWidget {
         _LinkBadge(session: session),
         const SizedBox(width: 8),
         Flexible(
-          child: Text('with ${meetingLabel(st)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption),
+          child: Text(agendaLine(st.agenda, meetingLabel(st)),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption),
         ),
       ],
     );

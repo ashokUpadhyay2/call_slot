@@ -199,40 +199,52 @@ class GlassIconButton extends StatelessWidget {
 
 /// Small rounded chip action, e.g. "+5 min".
 class ChipButton extends StatelessWidget {
-  const ChipButton({super.key, required this.label, this.icon, this.onTap, this.selected = false});
+  const ChipButton(
+      {super.key, required this.label, this.icon, this.onTap, this.selected = false, this.shrinkToFit = false});
 
   final String label;
   final IconData? icon;
   final VoidCallback? onTap;
   final bool selected;
 
+  /// Cut the label short ("Management Discu…") rather than overflow when the
+  /// chip is given less width than it needs, e.g. in a [Wrap] at large text
+  /// sizes. Only for bounded widths: not in a horizontal list.
+  final bool shrinkToFit;
+
   @override
-  Widget build(BuildContext context) => Pressable(
-        onTap: onTap,
-        pressedScale: 0.9,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            color: selected ? Palette.mint : Palette.mint.withValues(alpha: 0.08),
-            border: Border.all(color: Palette.mint.withValues(alpha: selected ? 0 : 0.14)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: 15, color: selected ? Palette.ink : Palette.mint),
-                const SizedBox(width: 6),
-              ],
-              Text(label,
-                  style: T.callout.copyWith(
-                      color: selected ? Palette.ink : Palette.mint, fontWeight: FontWeight.w600, fontSize: 13)),
-            ],
-          ),
+  Widget build(BuildContext context) {
+    final text = Text(
+      label,
+      maxLines: shrinkToFit ? 1 : null,
+      overflow: shrinkToFit ? TextOverflow.ellipsis : null,
+      style: T.callout.copyWith(color: selected ? Palette.ink : Palette.mint, fontWeight: FontWeight.w600, fontSize: 13),
+    );
+    return Pressable(
+      onTap: onTap,
+      pressedScale: 0.9,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          color: selected ? Palette.mint : Palette.mint.withValues(alpha: 0.08),
+          border: Border.all(color: Palette.mint.withValues(alpha: selected ? 0 : 0.14)),
         ),
-      );
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 15, color: selected ? Palette.ink : Palette.mint),
+              const SizedBox(width: 6),
+            ],
+            if (shrinkToFit) Flexible(child: text) else text,
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// A band of light sweeping across a pill every few seconds. It sits idle
