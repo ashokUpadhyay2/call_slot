@@ -405,7 +405,8 @@ void main() {
       expect((req.takeover, req.fromName, req.minutes), (true, 'Ben', 15));
       a.send('swap_respond', {'id': req.id, 'accept': true});
       await until(() => b.state?.entryOf('ben') != null);
-      expect(b.state!.entryOf('ana'), isNull);
+      // 15 of Ana's 20 minutes: Ben goes first, Ana keeps 5 right after.
+      expect(b.state!.waiting.map((e) => (e.member.id, e.minutes)), [('ben', 15), ('ana', 5)]);
       expect(b.state!.entryOf('ben')!.note, 'Quick one');
       await until(() => benEvents.any((e) => e.kind == 'swapped_in' && e.targetId == 'ben'));
     } finally {

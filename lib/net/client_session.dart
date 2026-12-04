@@ -56,6 +56,18 @@ class ClientSession extends RoomSession {
 
   /// New addresses arrived mid-attempt: retry immediately instead of backing off.
   bool _kick = false;
+
+  /// Since when the link has been down after having been live.
+  DateTime? _cutOffSince;
+
+  /// How long this guest has been cut off from the room (zero while live).
+  Duration get cutOffFor => _cutOffSince == null ? Duration.zero : DateTime.now().difference(_cutOffSince!);
+
+  /// Stopped retrying because the room can't be found any more (it most
+  /// likely ended while this guest was cut off and couldn't be told).
+  /// [retry] — or the room showing up again — starts over.
+  bool get lostRoom => _lostRoom;
+  bool _lostRoom = false;
   static const int _maxCandidates = 8;
 
   /// How long Wi-Fi gets to answer before Bluetooth is tried too.
@@ -102,6 +114,11 @@ class ClientSession extends RoomSession {
       _failures++;
       final kicked = _kick;
       _kick = false;
+      if (_lostRoom) {
+        // Given up while this attempt was out: stay stopped.
+        _setStatus(LinkStatus.failed);
+        return;
+      }
       if (!_everLive && _failures >= 3 && !kicked) {
         _setStatus(LinkStatus.failed);
         return;
@@ -188,9 +205,31 @@ class ClientSession extends RoomSession {
   void retry() {
     if (_closed) return;
     _failures = 0;
+    _lostRoom = false;
     _retry?.cancel();
-    _setStatus(LinkStatus.connecting);
+    _setStatus(_everLive ? LinkStatus.reconnecting : LinkStatus.connecting);
     connect();
+  }
+
+  /// Stops reconnecting: the room has been gone from both Wi-Fi and
+  /// Bluetooth for a while, so it most likely ended while this guest was cut
+  /// off (a room that ends can only tell the guests connected right then).
+  /// Shown as "the room may have ended", with a way to try again.
+  void giveUp() {
+    if (_closed || _link != null || _status != LinkStatus.reconnecting) return;
+    _lostRoom = true;
+    _retry?.cancel();
+    _setStatus(LinkStatus.failed);
+  }
+
+  /// The room ended (or this device now hosts a different one).
+  void _ended() {
+    _closed = true;
+    _retry?.cancel();
+    final link = _link;
+    _link = null;
+    unawaited(link?.close());
+    _setStatus(LinkStatus.ended);
   }
 
   /// Where the room was just seen: addresses (e.g. after the host moved to
@@ -231,7 +270,14 @@ class ClientSession extends RoomSession {
     _link = link;
     _kick = false;
     link.listen(_onData, onDone: () => _onDisconnected(link));
-    link.send(jsonEncode({'t': 'hello', 'v': kProtocolVersion, 'member': _self.toJson()}));
+    link.send(jsonEncode({
+      't': 'hello',
+      'v': kProtocolVersion,
+      'member': _self.toJson(),
+      // Which room we mean: if the admin's device has moved on to another
+      // room since, it says ours has ended instead of letting us in there.
+      'room': ?_roomId,
+    }));
   }
 
   void _onData(String data) {
@@ -243,14 +289,23 @@ class ClientSession extends RoomSession {
     }
     switch (msg['t']) {
       case 'state':
+        final room = RoomState.fromJson(Map<String, dynamic>.from(msg['room'] as Map));
+        if (_roomId != null && room.id != _roomId) {
+          // Reached the admin's device, but it hosts a different room now
+          // (an older app that doesn't check which room we asked for).
+          _ended();
+          return;
+        }
         final hostNow = (msg['now'] as num).toInt();
         _offset = Duration(milliseconds: hostNow - DateTime.now().millisecondsSinceEpoch);
-        _state = RoomState.fromJson(Map<String, dynamic>.from(msg['room'] as Map));
-        _roomId ??= _state!.id;
+        _state = room;
+        _roomId ??= room.id;
         if (_status != LinkStatus.live) {
           _status = LinkStatus.live;
           _everLive = true;
           _failures = 0;
+          _lostRoom = false;
+          _cutOffSince = null;
         }
         notifyListeners();
       case 'event':
@@ -260,10 +315,7 @@ class ClientSession extends RoomSession {
           _events.add(RoomEvent(kind: 'error', title: (msg['message'] as String?) ?? 'Something went wrong'));
         }
       case 'closed':
-        _closed = true;
-        _retry?.cancel();
-        unawaited(_link?.close());
-        _setStatus(LinkStatus.ended);
+        _ended();
     }
   }
 
@@ -271,6 +323,7 @@ class ClientSession extends RoomSession {
     if (!identical(_link, link)) return;
     _link = null;
     if (_closed) return;
+    if (_everLive) _cutOffSince ??= DateTime.now();
     _setStatus(_everLive ? LinkStatus.reconnecting : LinkStatus.connecting);
     _retry?.cancel();
     _retry = Timer(const Duration(milliseconds: 800), connect);

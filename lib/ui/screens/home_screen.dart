@@ -47,7 +47,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    AppScope.read(context).discovery.start();
+    final app = AppScope.read(context);
+    app.discovery.start();
+    // Rooms opening nearby are announced even with the app closed, which
+    // needs notifications (asked after the Bluetooth prompt).
+    unawaited(app.notifier.requestPermission());
     _loadIps();
     _ipTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadIps());
   }
@@ -58,8 +62,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  /// Wi-Fi/Ethernet/hotspot addresses only: mobile data isn't a network
+  /// anyone nearby can reach.
   Future<void> _loadIps() async {
-    final ips = await localIPv4Addresses();
+    final ips = await lanIPv4Addresses();
     if (mounted && !listEquals(ips, _ips)) setState(() => _ips = ips);
   }
 
@@ -1098,7 +1104,11 @@ class _CurrentRoomCard extends StatelessWidget {
               final mine = st?.entryOf(session.selfId);
               final pos = st?.positionOf(session.selfId);
               final String subtitle;
-              if (st == null) {
+              final s = session;
+              if (s is ClientSession && s.lostRoom) {
+                // Its last known queue is out of date: don't show it as news.
+                subtitle = 'Not nearby any more — open to rejoin or leave';
+              } else if (st == null) {
                 subtitle = session.status == LinkStatus.failed
                     ? 'Couldn’t connect — tap to retry'
                     : 'Connecting…';
@@ -1145,6 +1155,16 @@ class _CurrentRoomCard extends StatelessWidget {
                                       LinkStatus.reconnecting) ...[
                                     const SizedBox(width: 8),
                                     Text('Reconnecting…', style: T.caption),
+                                  ] else if (session is ClientSession &&
+                                      (session as ClientSession).lostRoom) ...[
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        'May have ended',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: T.caption,
+                                      ),
+                                    ),
                                   ],
                                 ],
                               ),

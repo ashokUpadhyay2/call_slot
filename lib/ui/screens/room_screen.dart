@@ -268,6 +268,9 @@ class _RoomScreenState extends State<RoomScreen> {
         _history();
       case 'people':
         _people();
+      case 'alerts':
+        final host = s.state?.host;
+        if (host != null) await toggleRoomAlerts(context, host);
       case 'clear':
         s.send('clear_history');
       case 'end':
@@ -299,6 +302,12 @@ class _RoomScreenState extends State<RoomScreen> {
         await app.leaveSession();
         if (mounted) Navigator.of(context).pop();
     }
+  }
+
+  /// Leaving a room that seems to have ended: there's no one to tell.
+  Future<void> _leaveLostRoom() async {
+    await AppScope.read(context).leaveSession();
+    if (mounted) Navigator.of(context).pop();
   }
 
   // ---------------------------------------------------------------------------
@@ -493,7 +502,12 @@ class _RoomScreenState extends State<RoomScreen> {
                 padding: EdgeInsets.fromLTRB(16, mq.padding.top + 8, 16, 0),
                 sliver: SliverToBoxAdapter(
                   child: Column(
-                    children: [_header(st), ReconnectBanner(status: s.status), _swapRequests(st, leading: true)],
+                    children: [
+                      _header(st),
+                      ReconnectBanner(session: s, onLeave: _leaveLostRoom),
+                      HiddenRoomBanner(session: s),
+                      _swapRequests(st, leading: true),
+                    ],
                   ),
                 ),
               ),
@@ -548,7 +562,8 @@ class _RoomScreenState extends State<RoomScreen> {
         child: Column(
           children: [
             _header(st),
-            ReconnectBanner(status: s.status),
+            ReconnectBanner(session: s, onLeave: _leaveLostRoom),
+            HiddenRoomBanner(session: s),
             const SizedBox(height: 20),
             Expanded(
               child: Row(

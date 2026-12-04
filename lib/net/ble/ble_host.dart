@@ -6,6 +6,7 @@ import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../core/permission_gate.dart';
+import '../../core/room_watch.dart';
 import '../room_link.dart';
 import 'ble_central.dart' show settledState;
 import 'ble_wire.dart';
@@ -18,10 +19,15 @@ enum BleHostStatus { starting, on, off, unauthorized, unsupported }
 /// sharing a network, answers reads of the room's details, and turns each
 /// guest that subscribes into a [RoomLink] for the host session.
 class BleRoomHost extends ChangeNotifier {
-  BleRoomHost({required this.info, required this.onLink});
+  BleRoomHost({required this.info, required this.onLink, this.tag});
 
   /// The room's details, as served at `/info`.
   final Map<String, dynamic> Function() info;
+
+  /// Who the admin is and which room this is, in a few bytes, added to the
+  /// advertisement so guests following the admin get an alert even with the
+  /// app closed (see RoomWatch). Android only: iOS can't advertise it.
+  final Uint8List? tag;
 
   /// A guest connected over Bluetooth.
   final void Function(RoomLink link) onLink;
@@ -83,7 +89,15 @@ class BleRoomHost extends ChangeNotifier {
           if (e.state == ConnectionState.disconnected) _links[e.central.uuid.toString()]?._lost();
         }));
         await settledState(pm);
-        if (pm.state == BluetoothLowEnergyState.unauthorized && await PermissionGate.run(pm.authorize)) {
+        // While Bluetooth is off, Android reports "unsupported" (it can only
+        // tell whether advertising works with the radio on) and nothing asks
+        // for the advertise permission — so the room failed to advertise
+        // once Bluetooth was turned on. Ask now in that case too; it costs
+        // nothing if it's already granted.
+        final before = pm.state;
+        if ((before == BluetoothLowEnergyState.unauthorized || before == BluetoothLowEnergyState.unsupported) &&
+            await PermissionGate.run(pm.authorize) &&
+            before == BluetoothLowEnergyState.unauthorized) {
           await settledState(pm, from: BluetoothLowEnergyState.unauthorized);
         }
       }
@@ -108,7 +122,11 @@ class BleRoomHost extends ChangeNotifier {
       case BluetoothLowEnergyState.unauthorized:
         _set(BleHostStatus.unauthorized);
       case BluetoothLowEnergyState.unsupported:
-        _set(BleHostStatus.unsupported);
+        // On Android that's also what Bluetooth being off looks like; the
+        // scanning side knows the difference.
+        _set(Platform.isAndroid && CentralManager().state == BluetoothLowEnergyState.poweredOff
+            ? BleHostStatus.off
+            : BleHostStatus.unsupported);
       case BluetoothLowEnergyState.unknown:
         break;
     }
@@ -129,9 +147,32 @@ class BleRoomHost extends ChangeNotifier {
         includedServices: [],
         characteristics: [_info, _toGuest, _toHost],
       ));
-      // Just the service: Android can only name an advertisement by renaming
-      // the whole phone, and the details are one read away anyway.
-      await pm.startAdvertising(Advertisement(serviceUUIDs: [UUID.fromString(kRoomServiceUuid)]));
+      // A failed start (e.g. refused for a missing permission) leaves Android
+      // holding the advertisement's callback, and every later start fails
+      // with "already started" until it's stopped. So always stop first.
+      try {
+        await pm.stopAdvertising();
+      } catch (_) {}
+      // The service, and on Android the admin's tag. No name: Android can only
+      // name an advertisement by renaming the whole phone, and the details
+      // are one read away anyway.
+      final service = UUID.fromString(kRoomServiceUuid);
+      final tag = Platform.isAndroid ? this.tag : null;
+      try {
+        await pm.startAdvertising(Advertisement(
+          serviceUUIDs: [service],
+          manufacturerSpecificData: [if (tag != null) ManufacturerSpecificData(id: RoomWatch.manufacturerId, data: tag)],
+        ));
+      } catch (e) {
+        if (tag == null) rethrow;
+        // The tag just fits an advertisement; should a phone refuse it, the
+        // room is still found without it (only the closed-app alert is lost).
+        debugPrint('CallSlot: advertising without the room alert tag ($e)');
+        try {
+          await pm.stopAdvertising();
+        } catch (_) {}
+        await pm.startAdvertising(Advertisement(serviceUUIDs: [service]));
+      }
       if (_stopped) {
         await _halt(pm);
         return;

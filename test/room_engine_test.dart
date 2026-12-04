@@ -240,6 +240,9 @@ void main() {
     e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
     e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0.add(min(5)));
 
+    // Ana asked for 20 minutes from 0:05, so her meeting runs over at 0:25
+    // (announced on its own — see the over-time test below).
+    expect(e.checkTime(t0.add(min(25))).events.single.kind, 'over_time');
     expect(e.checkTime(t0.add(min(29))).events, isEmpty);
     final up = e.checkTime(t0.add(min(30)));
     expect(up.events.single.kind, 'time_up');
@@ -252,6 +255,57 @@ void main() {
     e.apply('host', {'t': 'set_window', 'from': t0.millisecondsSinceEpoch, 'minutes': 60}, t0.add(min(31)));
     expect(e.checkTime(t0.add(min(45))).events, isEmpty);
     expect(e.checkTime(t0.add(min(60))).events.single.kind, 'time_up');
+  });
+
+  test('a meeting running past the time asked for is announced once, to the admin and that guest', () {
+    final e = engine(minutes: 120);
+    e.apply('ana', {'t': 'join', 'minutes': 15}, t0);
+    e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
+    final start = t0.add(min(2));
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, start);
+    expect(e.activeDueAt, start.add(min(15)));
+
+    // Not a second early.
+    expect(e.checkTime(start.add(min(15)).subtract(const Duration(seconds: 1))).events, isEmpty);
+    final over = e.checkTime(start.add(min(15)));
+    final event = over.events.single;
+    expect(event.kind, 'over_time');
+    expect(event.targetId, 'ana'); // the guest it's about (the admin hears it too)
+    expect(event.actorId, isNull);
+    expect(event.title, 'Ana’s meeting is over time');
+    expect(event.subtitle, 'Asked for 15m');
+    // Only once, however long it runs on.
+    expect(e.checkTime(start.add(min(16))).events, isEmpty);
+    expect(e.checkTime(start.add(min(40))).events, isEmpty);
+
+    // Given more time, it's announced again when that runs out too.
+    e.apply('host', {'t': 'edit', 'id': idOf(e, 'ana'), 'minutes': 45}, start.add(min(41)));
+    expect(e.checkTime(start.add(min(44))).events, isEmpty);
+    expect(e.checkTime(start.add(min(45))).events.single.kind, 'over_time');
+
+    // The next guest's meeting has its own.
+    e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, start.add(min(46)));
+    expect(e.activeDueAt, isNull);
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ben')}, start.add(min(47)));
+    expect(e.checkTime(start.add(min(56))).events, isEmpty);
+    final benOver = e.checkTime(start.add(min(57))).events.single;
+    expect((benOver.kind, benOver.targetId), ('over_time', 'ben'));
+  });
+
+  test('a meeting finished within its time is never announced as over', () {
+    final e = engine(minutes: 120);
+    e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
+    e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, t0.add(min(8)));
+    expect(e.checkTime(t0.add(min(30))).events, isEmpty);
+  });
+
+  test('a restored room doesn’t re-announce a meeting that was already over time', () {
+    final e = engine(minutes: 120);
+    e.apply('ana', {'t': 'join', 'minutes': 5}, t0);
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
+    final restored = RoomEngine(e.state, now: t0.add(min(9)));
+    expect(restored.checkTime(t0.add(min(10))).events, isEmpty);
   });
 
   test('time running out with nobody in the queue is not announced', () {
@@ -282,18 +336,69 @@ void main() {
     expect(req.fromName, 'Cat');
     expect(e.state.swapFrom('cat')?.id, req.id);
 
+    expect(ask.events.single.title, 'Cat asks for 15m of your slot');
+    expect(ask.events.single.subtitle, 'They’d take #2 for 15m · you’d go next with 5m');
+
+    // Cat asked for 15 of Ben's 20 minutes: Cat goes first, and Ben keeps
+    // the other 5, right after — he doesn't lose his place in line.
+    final benEntry = idOf(e, 'ben');
     final ok = e.apply('ben', {'t': 'swap_respond', 'id': req.id, 'accept': true}, t0);
     expect(ok.error, isNull);
     expect(ok.events.first.kind, 'swapped_in');
     expect(ok.events.first.targetId, 'cat');
-    expect(e.state.waiting.map((x) => x.member.id), ['ana', 'cat']);
+    expect(ok.events.first.title, 'Cat took 15m of Ben’s slot');
+    expect(ok.events.first.subtitle, 'Cat is now #2 · Ben is next with 5m');
+    expect(e.state.waiting.map((x) => x.member.id), ['ana', 'cat', 'ben']);
     final cat_ = e.state.entryOf('cat')!;
     expect((cat_.minutes, cat_.note), (15, 'Visa'));
+    final ben_ = e.state.entryOf('ben')!;
+    expect((ben_.id, ben_.minutes, ben_.isWaiting), (benEntry, 5, true));
+    expect(e.state.history, isEmpty); // nobody left
+    expect(e.state.swaps, isEmpty);
+    expect(e.state.minutesLeft(t0), 0); // 10 + 15 + 5: the same 30 as before
+  });
+
+  test('asking for a whole slot (or more) takes it, and its owner leaves the queue', () {
+    final e = engine(minutes: 40);
+    e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+    e.apply('ben', {'t': 'join', 'minutes': 25}, t0);
+    expect(e.state.minutesLeft(t0), 5);
+    // 30 minutes: all of Ben's 25 plus the 5 still free.
+    final ask = e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ben'), 'minutes': 30}, t0);
+    expect(ask.events.single.title, 'Cat wants your slot');
+    expect(ask.events.single.subtitle, 'They’d take #2 and you’d leave the queue');
+    final req = e.state.swapsTo('ben').single;
+    final ok = e.apply('ben', {'t': 'swap_respond', 'id': req.id, 'accept': true}, t0);
+    expect(ok.error, isNull);
+    expect(ok.events.first.subtitle, 'Cat is now #2 · Ben left the queue');
+    expect(e.state.waiting.map((x) => x.member.id), ['ana', 'cat']);
     expect(e.state.entryOf('ben'), isNull);
     expect(e.state.history.first.member.id, 'ben');
     expect(e.state.history.first.status, EntryStatus.left);
-    expect(e.state.swaps, isEmpty);
-    expect(e.state.minutesLeft(t0), 5);
+    expect(e.state.minutesLeft(t0), 0);
+
+    // Exactly the whole slot counts as all of it too.
+    final f = engine(minutes: 30);
+    f.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+    f.apply('ben', {'t': 'join', 'minutes': 20}, t0);
+    f.apply('cat', {'t': 'swap_request', 'id': idOf(f, 'ben'), 'minutes': 20}, t0);
+    f.apply('ben', {'t': 'swap_respond', 'id': f.state.swapsTo('ben').single.id, 'accept': true}, t0);
+    expect(f.state.waiting.map((x) => x.member.id), ['ana', 'cat']);
+  });
+
+  test('taking part of the first slot puts the asker next and the owner right after', () {
+    // The scenario as reported: a 40-minute slot, asked for 15.
+    final e = engine(minutes: 60);
+    e.apply('ana', {'t': 'join', 'minutes': 40}, t0);
+    e.apply('ben', {'t': 'join', 'minutes': 20}, t0);
+    expect(e.state.isFull(t0), isTrue);
+    e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ana'), 'minutes': 15}, t0);
+    e.apply('ana', {'t': 'swap_respond', 'id': e.state.swapsTo('ana').single.id, 'accept': true}, t0);
+    expect(e.state.waiting.map((x) => (x.member.id, x.minutes)), [('cat', 15), ('ana', 25), ('ben', 20)]);
+    final s = e.state.schedule(t0);
+    expect(s.etas[idOf(e, 'cat')], t0);
+    expect(s.etas[idOf(e, 'ana')], t0.add(min(15)));
+    expect(s.etas[idOf(e, 'ben')], t0.add(min(40)));
   });
 
   test('taking over a slot is refused while there is room, and dropped once stale', () {

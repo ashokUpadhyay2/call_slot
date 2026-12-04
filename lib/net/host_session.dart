@@ -10,6 +10,7 @@ import '../core/background_hosting.dart';
 import '../core/ids.dart';
 import '../core/meeting_log.dart';
 import '../core/room_engine.dart';
+import '../core/room_watch.dart';
 import '../models/meeting_record.dart';
 import '../models/member.dart';
 import '../models/room_event.dart';
@@ -69,6 +70,11 @@ class HostSession extends RoomSession {
 
   /// Private IPv4 addresses teammates can use to join manually.
   List<String> addresses = const [];
+
+  /// On a Wi-Fi (or Ethernet, or this phone's own hotspot) network where
+  /// guests can find the room. Mobile data doesn't count: guests can't reach
+  /// the room over it.
+  bool onLocalNetwork = false;
   /// Kept separately: `HttpServer.port` throws once the socket is gone.
   int get port => _port;
   int _port = 0;
@@ -125,6 +131,7 @@ class HostSession extends RoomSession {
   Future<void> _start() async {
     await _bind();
     addresses = await localIPv4Addresses();
+    onLocalNetwork = (await lanIPv4Addresses()).isNotEmpty;
     if (_advertise) {
       await _announce();
       try {
@@ -132,8 +139,13 @@ class HostSession extends RoomSession {
       } catch (_) {}
       // So guests can still join with the app in the background.
       await BackgroundHosting.start(state.name);
-      // Guests within Bluetooth range find the room even off this network.
-      final ble = BleRoomHost(info: _info, onLink: _attach);
+      // Guests within Bluetooth range find the room even off this network,
+      // and those following this admin hear about it with the app closed.
+      final ble = BleRoomHost(
+        info: _info,
+        onLink: _attach,
+        tag: RoomWatch.advertisement(adminId: state.host.id, roomId: state.id),
+      );
       _ble = ble;
       ble.addListener(notifyListeners);
       unawaited(ble.start());
@@ -212,9 +224,11 @@ class HostSession extends RoomSession {
   Future<void> _checkNetwork({bool reannounce = false}) async {
     if (_closed) return;
     final now = await localIPv4Addresses();
+    final lan = (await lanIPv4Addresses()).isNotEmpty;
     if (_closed) return;
-    if (!listEquals(now, addresses)) {
+    if (!listEquals(now, addresses) || lan != onLocalNetwork) {
       addresses = now;
+      onLocalNetwork = lan;
       notifyListeners();
     }
     if (_advertise && (reannounce || _announced != _announceKey)) {
@@ -342,6 +356,14 @@ class HostSession extends RoomSession {
         _reject(ws, 'You can’t join your own room from another device');
         return;
       }
+      final wanted = msg['room'];
+      if (wanted is String && wanted.isNotEmpty && wanted != state.id) {
+        // A guest still trying to get back into a room this device ended
+        // (it was cut off at the time, so it never heard). Tell it so,
+        // rather than quietly letting it into this one.
+        _reject(ws, 'That room has ended');
+        return;
+      }
       final wasOnline = _engine.isOnline(member.id);
       _clients[ws] = member;
       _refreshOnline();
@@ -434,17 +456,21 @@ class HostSession extends RoomSession {
     }
   }
 
-  /// Times [_checkTime] for the moment the current window ends.
+  /// Times [_checkTime] for the next moment something is due: the meeting in
+  /// progress reaching the time its guest asked for, or the window ending.
+  /// Anything already due is announced now (each only once).
   void _armTimeUp() {
     _timeUpTimer?.cancel();
     _timeUpTimer = null;
     if (_closed) return;
-    final left = state.availableUntil.difference(DateTime.now());
-    if (left.isNegative) {
-      _checkTime();
-      return;
+    _checkTime();
+    final now = DateTime.now();
+    DateTime? next;
+    for (final t in [state.availableUntil, ?_engine.activeDueAt]) {
+      if (t.isAfter(now) && (next == null || t.isBefore(next))) next = t;
     }
-    _timeUpTimer = Timer(left + const Duration(milliseconds: 50), _checkTime);
+    if (next == null) return;
+    _timeUpTimer = Timer(next.difference(now) + const Duration(milliseconds: 50), _armTimeUp);
   }
 
   void _changed() {

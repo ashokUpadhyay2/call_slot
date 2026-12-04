@@ -29,8 +29,13 @@ class EngineResult {
 class RoomEngine {
   RoomEngine(RoomState initial, {DateTime? now})
       : _state = initial.copyWith(online: [initial.host]) {
+    final at = now ?? DateTime.now();
     // A room restored after its time ran out has nothing left to announce.
-    if (initial.hasEnded(now ?? DateTime.now())) _timeUpFor = initial.availableUntil;
+    if (initial.hasEnded(at)) _timeUpFor = initial.availableUntil;
+    // Nor does a meeting that was already over its time when the room closed.
+    final a = initial.active;
+    final due = activeDueAt;
+    if (a != null && due != null && !at.isBefore(due)) _overTimeFor = _overTimeKey(a);
   }
 
   RoomState _state;
@@ -38,6 +43,19 @@ class RoomEngine {
 
   /// The end of availability that [checkTime] last announced.
   DateTime? _timeUpFor;
+
+  /// The meeting (and length asked for) [checkTime] last said had run over.
+  String? _overTimeFor;
+
+  /// Asking for more time and running past that too is announced again.
+  static String _overTimeKey(QueueEntry a) => '${a.id}:${a.minutes}';
+
+  /// When the meeting in progress reaches the time its guest asked for.
+  DateTime? get activeDueAt {
+    final a = _state.active;
+    final started = a?.startedAt;
+    return started?.add(Duration(minutes: a!.minutes));
+  }
 
   static const int minMinutes = 1;
   static const int maxMinutes = 240;
@@ -341,11 +359,16 @@ class RoomEngine {
           request,
         ]));
     final pos = _state.positionOf(target.member.id) ?? 0;
+    final keeps = target.minutes - minutes;
     return EngineResult(changed: true, events: [
       RoomEvent(
         kind: 'swap_request',
-        title: '${actor.firstName} wants your slot',
-        subtitle: 'They’d take #$pos and you’d leave the queue',
+        title: keeps > 0
+            ? '${actor.firstName} asks for ${fmtMinutes(minutes)} of your slot'
+            : '${actor.firstName} wants your slot',
+        subtitle: keeps > 0
+            ? 'They’d take #$pos for ${fmtMinutes(minutes)} · you’d go next with ${fmtMinutes(keeps)}'
+            : 'They’d take #$pos and you’d leave the queue',
         actorId: actorId,
         targetId: target.member.id,
       ),
@@ -405,7 +428,11 @@ class RoomEngine {
     ]);
   }
 
-  /// The asker takes over the slot; its owner leaves the queue.
+  /// The asker takes over the slot, with the time they asked for.
+  ///  * Asked for part of it (15 of a 40-minute slot): the asker goes first,
+  ///    and the owner keeps the rest (25 minutes), right behind them.
+  ///  * Asked for all of it (or more, using time still free): the owner
+  ///    leaves the queue.
   EngineResult _doTakeover(SwapRequest req, String actorId, DateTime now) {
     EngineResult gone(String message) {
       _commit(() => _state = _state.copyWith(swaps: _state.swaps.where((s) => s.id != req.id).toList()));
@@ -426,6 +453,29 @@ class RoomEngine {
       note: req.note,
       createdAt: now,
     );
+    final keeps = slot.minutes - req.minutes;
+    if (keeps > 0) {
+      // Part of the slot: the owner keeps their place in line (same entry,
+      // note and any swap requests) with what's left, right after the asker.
+      final rest = slot.copyWith(minutes: keeps);
+      _commit(() => _state = _state.copyWith(
+            queue: [
+              for (final e in _state.queue)
+                if (e.id == slot.id) ...[taken, rest] else e,
+            ],
+            swaps: _state.swaps.where((s) => s.id != req.id).toList(),
+          ));
+      final pos = _state.positionOf(member.id) ?? 0;
+      return EngineResult(changed: true, events: [
+        RoomEvent(
+          kind: 'swapped_in',
+          title: '${member.firstName} took ${fmtMinutes(req.minutes)} of ${slot.member.firstName}’s slot',
+          subtitle: '${member.firstName} is now #$pos · ${slot.member.firstName} is next with ${fmtMinutes(keeps)}',
+          actorId: actorId,
+          targetId: member.id,
+        ),
+      ]);
+    }
     _commit(() => _state = _state.copyWith(
           queue: [for (final e in _state.queue) e.id == slot.id ? taken : e],
           history: _pushHistory(slot.copyWith(status: EntryStatus.left, endedAt: now)),
@@ -460,27 +510,48 @@ class RoomEngine {
   // ---------------------------------------------------------------------------
   // Time
 
-  /// Call regularly (the host does, and right when availability ends). Once
-  /// the admin's available time is over while someone is still in a meeting
-  /// or waiting, returns a `time_up` event for everyone, once per window.
+  /// Call regularly (the host does, right when a meeting reaches its time and
+  /// when availability ends). Returns, once each:
+  ///  * `over_time` when the meeting in progress runs past the time its
+  ///    guest asked for — for the admin and that guest (see [activeDueAt]);
+  ///  * `time_up` once the admin's available time is over while someone is
+  ///    still in a meeting or waiting — for everyone, once per window.
   EngineResult checkTime(DateTime now) {
+    final events = [?_checkOverTime(now), ?_checkTimeUp(now)];
+    return events.isEmpty ? EngineResult.none : EngineResult(events: events);
+  }
+
+  RoomEvent? _checkOverTime(DateTime now) {
+    final a = _state.active;
+    final due = activeDueAt;
+    if (a == null || due == null || now.isBefore(due)) return null;
+    final key = _overTimeKey(a);
+    if (_overTimeFor == key) return null;
+    _overTimeFor = key;
+    return RoomEvent(
+      kind: 'over_time',
+      title: '${a.member.firstName}’s meeting is over time',
+      subtitle: 'Asked for ${fmtMinutes(a.minutes)}',
+      targetId: a.member.id,
+    );
+  }
+
+  RoomEvent? _checkTimeUp(DateTime now) {
     final until = _state.availableUntil;
-    if (!_state.hasEnded(now) || _timeUpFor == until) return EngineResult.none;
+    if (!_state.hasEnded(now) || _timeUpFor == until) return null;
     _timeUpFor = until;
     final a = _state.active;
     final waiting = _state.waiting.length;
-    if (a == null && waiting == 0) return EngineResult.none;
-    return EngineResult(events: [
-      RoomEvent(
-        kind: 'time_up',
-        title: '${_with()}’s available time is over',
-        subtitle: [
-          if (a != null) '${a.member.firstName}’s meeting is still going',
-          if (waiting > 0) '$waiting still waiting',
-        ].join(' · '),
-        targetId: a?.member.id,
-      ),
-    ]);
+    if (a == null && waiting == 0) return null;
+    return RoomEvent(
+      kind: 'time_up',
+      title: '${_with()}’s available time is over',
+      subtitle: [
+        if (a != null) '${a.member.firstName}’s meeting is still going',
+        if (waiting > 0) '$waiting still waiting',
+      ].join(' · '),
+      targetId: a?.member.id,
+    );
   }
 
   // ---------------------------------------------------------------------------

@@ -1,11 +1,21 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
+import '../../app.dart' show rootOverlay;
+import '../../app_controller.dart';
+import '../../core/background_hosting.dart';
 import '../../core/format.dart';
+import '../../core/room_watch.dart';
 import '../../models/member.dart';
 import '../../models/room_state.dart';
+import '../../net/ble/ble_central.dart';
+import '../../net/ble/ble_host.dart';
+import '../../net/client_session.dart';
+import '../../net/host_session.dart';
 import '../../net/room_link.dart';
 import '../../net/room_session.dart';
 import '../../theme/app_theme.dart';
@@ -13,6 +23,7 @@ import '../widgets/avatar.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
+import '../widgets/island.dart';
 import '../widgets/pressable.dart';
 import '../widgets/rolling_text.dart';
 import '../widgets/swipe_to_complete.dart';
@@ -65,6 +76,8 @@ class RoomHeader extends StatelessWidget {
       child: AvatarStack(members: st.online, size: 30, max: narrow ? 3 : 4),
     );
     final history = onHistory == null ? null : GlassIconButton(icon: CupertinoIcons.clock, onTap: onHistory);
+    // Guests: hear when this admin opens a room again.
+    final bell = session.isHost || !roomAlertsSupported ? null : RoomAlertsBell(admin: st.host);
     final Widget header;
     if (narrow) {
       // iOS large-title layout: controls on top, full room name beneath.
@@ -78,6 +91,7 @@ class RoomHeader extends StatelessWidget {
               people,
               const SizedBox(width: 10),
               if (history != null) ...[history, const SizedBox(width: 8)],
+              if (bell != null) ...[bell, const SizedBox(width: 8)],
               GlassIconButton(icon: CupertinoIcons.ellipsis, onTap: onMenu),
             ],
           ),
@@ -121,6 +135,7 @@ class RoomHeader extends StatelessWidget {
           people,
           const SizedBox(width: 10),
           if (history != null) ...[history, const SizedBox(width: 8)],
+          if (bell != null) ...[bell, const SizedBox(width: 8)],
           GlassIconButton(icon: CupertinoIcons.ellipsis, onTap: onMenu),
         ],
       );
@@ -149,10 +164,11 @@ class _LinkBadge extends StatelessWidget {
         key: ValueKey(label),
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!live) ...[
+          // A spinner only while it's actually trying.
+          if (session.status == LinkStatus.connecting || session.status == LinkStatus.reconnecting) ...[
             CupertinoActivityIndicator(radius: 5, color: Palette.sage),
             const SizedBox(width: 5),
-          ] else if (ble) ...[
+          ] else if (live && ble) ...[
             Icon(CupertinoIcons.bluetooth, size: 11, color: Palette.mint),
             const SizedBox(width: 3),
           ],
@@ -164,11 +180,50 @@ class _LinkBadge extends StatelessWidget {
 }
 
 class ReconnectBanner extends StatelessWidget {
-  const ReconnectBanner({super.key, required this.status});
-  final LinkStatus status;
+  const ReconnectBanner({super.key, required this.session, this.onLeave});
+  final RoomSession session;
+
+  /// Leaves the room (offered once it looks like the room has ended).
+  final VoidCallback? onLeave;
 
   @override
-  Widget build(BuildContext context) => AnimatedSize(
+  Widget build(BuildContext context) {
+    final s = session;
+    final status = s.status;
+    if (s is ClientSession && status == LinkStatus.failed && s.lostRoom) {
+      // Gave up reconnecting: the room vanished, most likely ended while we
+      // were cut off.
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Glass(
+          radius: 18,
+          elevated: false,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('This room may have ended', style: T.callout.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(
+                'It’s no longer on this Wi-Fi or nearby over Bluetooth. If it comes back, you’ll rejoin on your own.',
+                style: T.caption,
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: GlassButton(label: 'Try again', icon: CupertinoIcons.arrow_clockwise, onTap: s.retry)),
+                  if (onLeave != null) ...[
+                    const SizedBox(width: 10),
+                    Expanded(child: GlassButton(label: 'Leave', icon: CupertinoIcons.xmark, onTap: onLeave!)),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ).animate().fadeIn().moveY(begin: -8, end: 0),
+      );
+    }
+    return AnimatedSize(
         duration: const Duration(milliseconds: 420),
         curve: Curves.easeOutCubic,
         child: status == LinkStatus.reconnecting
@@ -191,6 +246,141 @@ class ReconnectBanner extends StatelessWidget {
               )
             : const SizedBox(width: double.infinity),
       );
+  }
+}
+
+/// Tells the admin nobody can find their room: no Wi-Fi (or hotspot) and no
+/// Bluetooth. A room can be opened like that (e.g. before stepping into the
+/// office); it shows up for guests once either is turned on.
+class HiddenRoomBanner extends StatelessWidget {
+  const HiddenRoomBanner({super.key, required this.session});
+  final RoomSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = session;
+    final ble = s is HostSession ? s.bluetooth?.status : null;
+    final hidden = s is HostSession &&
+        s.status == LinkStatus.live &&
+        !s.onLocalNetwork &&
+        ble != BleHostStatus.on &&
+        ble != BleHostStatus.starting;
+    final bluetoothAction = switch (ble) {
+      BleHostStatus.off => ('Turn on Bluetooth', BackgroundHosting.turnOnBluetooth),
+      BleHostStatus.unauthorized => ('Allow Bluetooth', BleCentral.instance.showSettings),
+      _ => null,
+    };
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+      child: !hidden
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Glass(
+                radius: 18,
+                elevated: false,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(CupertinoIcons.eye_slash_fill, size: 16, color: Palette.spent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Nobody can see this room yet',
+                            style: T.callout.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      ble == BleHostStatus.unauthorized
+                          ? 'Connect to Wi-Fi, or allow Bluetooth for Call Slot, so guests can find it and join. '
+                              'It shows up for them as soon as you do.'
+                          : 'Turn on Wi-Fi or Bluetooth so guests can find it and join. '
+                              'It shows up for them as soon as you do.',
+                      style: T.caption,
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: GlassButton(
+                            label: 'Wi-Fi',
+                            icon: CupertinoIcons.wifi,
+                            onTap: BackgroundHosting.openWifiSettings,
+                          ),
+                        ),
+                        if (bluetoothAction case (final label, final open)) ...[
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: GlassButton(label: label, icon: CupertinoIcons.bluetooth, onTap: open),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ).animate().fadeIn().moveY(begin: -8, end: 0),
+            ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Room alerts
+
+/// Mutes or unmutes alerts for when [admin] opens a room (they're on for
+/// everyone by default), and says what it means (and what could keep the
+/// alert from arriving).
+Future<void> toggleRoomAlerts(BuildContext context, Member admin) async {
+  final app = AppScope.read(context);
+  final on = !app.alertsFor(admin.id);
+  unawaited(HapticFeedback.selectionClick());
+  if (on && !app.roomAlertsOn) await app.setRoomAlertsOn(true);
+  await app.setMuted(admin, !on);
+  if (!on) {
+    Island.show(
+      rootOverlay,
+      title: 'Muted ${admin.firstName}’s rooms',
+      subtitle: 'No alert when they open one. Tap the bell to undo.',
+      icon: CupertinoIcons.bell_slash_fill,
+    );
+    return;
+  }
+  final blocker = await RoomWatch.blocker();
+  Island.show(
+    rootOverlay,
+    title: 'You’ll hear when ${admin.firstName} opens a room',
+    subtitle: switch (blocker) {
+      WatchBlocker.bluetoothOff => 'Keep Bluetooth on so the alert can reach you',
+      WatchBlocker.bluetoothDenied => 'Allow Bluetooth for Call Slot so the alert can reach you',
+      WatchBlocker.notificationsOff => 'Turn on Call Slot’s notifications to see it',
+      null => 'Nearby, over Bluetooth, even with Call Slot closed',
+    },
+    icon: CupertinoIcons.bell_fill,
+    hold: const Duration(milliseconds: 3600),
+  );
+}
+
+/// Guests' bell in the room header: whether they hear when this room's
+/// admin opens a room again (on unless muted).
+class RoomAlertsBell extends StatelessWidget {
+  const RoomAlertsBell({super.key, required this.admin});
+  final Member admin;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = AppScope.of(context).alertsFor(admin.id);
+    return GlassIconButton(
+      icon: on ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash,
+      onTap: () => toggleRoomAlerts(context, admin),
+    );
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -538,6 +728,8 @@ class SwapRequestCard extends StatelessWidget {
     final my = w.indexWhere((e) => e.id == mine.id) + 1;
     final theirs = from == null ? 0 : w.indexWhere((e) => e.id == from.id) + 1;
     final asker = from?.member ?? Member(id: request.fromMemberId, name: request.fromName);
+    // A takeover of part of my slot: I keep the rest, right after them.
+    final keeps = request.takeover ? request.keptFrom(mine) : 0;
     return Glass(
       radius: 26,
       highlight: true,
@@ -554,14 +746,20 @@ class SwapRequestCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      request.takeover ? '${asker.firstName} wants your slot' : '${asker.firstName} wants to swap',
+                      !request.takeover
+                          ? '${asker.firstName} wants to swap'
+                          : keeps > 0
+                              ? '${asker.firstName} asks for ${fmtMinutes(request.minutes)} of your slot'
+                              : '${asker.firstName} wants your slot',
                       style: T.headline,
                     ),
                     Text(
-                      request.takeover
-                          ? 'The queue is full. You’d leave it and they’d take #$my'
-                              '${request.note.isEmpty ? '' : ' · “${request.note}”'}'
-                          : 'You’d move from #$my to #$theirs',
+                      !request.takeover
+                          ? 'You’d move from #$my to #$theirs'
+                          : (keeps > 0
+                                  ? 'They’d take #$my · you’d go right after with ${fmtMinutes(keeps)}'
+                                  : 'The queue is full. You’d leave it and they’d take #$my') +
+                              (request.note.isEmpty ? '' : ' · “${request.note}”'),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: T.caption,
@@ -589,8 +787,14 @@ class SwapRequestCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: PrimaryButton(
-                  label: request.takeover ? 'Give it up' : 'Swap',
-                  icon: request.takeover ? CupertinoIcons.person_badge_minus : CupertinoIcons.arrow_up_arrow_down,
+                  label: !request.takeover
+                      ? 'Swap'
+                      : keeps > 0
+                          ? 'Give ${fmtMinutes(request.minutes)}'
+                          : 'Give it up',
+                  icon: request.takeover && keeps == 0
+                      ? CupertinoIcons.person_badge_minus
+                      : CupertinoIcons.arrow_up_arrow_down,
                   height: 46,
                   shimmer: false,
                   onTap: () => session.send('swap_respond', {'id': request.id, 'accept': true}),
@@ -1141,14 +1345,16 @@ class RoomDock extends StatelessWidget {
           child: KeyedSubtree(
             key: activeKey,
             child: TickBuilder(
-              interval: const Duration(seconds: 15),
+              // Counts up second by second, in step with the timeline above.
+              interval: const Duration(seconds: 1),
+              alignTo: session.toLocal(a.startedAt!),
               builder: (context) {
                 final took = session.now().difference(a.startedAt!);
                 return MeetingTile(
                   entry: a,
                   compact: true,
                   swipeable: true,
-                  subtitle: '${fmtMinutes(max(0, took.inMinutes))} of ${fmtMinutes(a.minutes)} · swipe when done',
+                  subtitle: '${fmtElapsed(took.isNegative ? Duration.zero : took)} of ${fmtMinutes(a.minutes)} · swipe when done',
                 );
               },
             ),

@@ -93,7 +93,9 @@ class QueueEntry {
 ///
 /// Usually both are in line and swap positions. When the queue is full, a
 /// guest who isn't in it can ask for someone's slot instead (a [takeover]):
-/// if they agree, the asker takes that place and they leave the queue.
+/// if they agree, the asker takes that place. Asked for part of the slot, its
+/// owner keeps the rest, right after the asker; asked for all of it, the
+/// owner leaves the queue.
 class SwapRequest {
   const SwapRequest({
     required this.id,
@@ -124,6 +126,10 @@ class SwapRequest {
 
   /// Someone outside the queue wants this slot for themselves.
   bool get takeover => fromEntryId == null;
+
+  /// For a takeover of [slot]: the minutes its owner keeps (going right after
+  /// the asker), or 0 when the asker takes all of it and the owner leaves.
+  int keptFrom(QueueEntry slot) => (slot.minutes - minutes).clamp(0, slot.minutes);
 
   String get fromFirstName {
     final parts = fromName.trim().split(RegExp(r'\s+'));

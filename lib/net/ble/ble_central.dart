@@ -24,12 +24,45 @@ class BleCentral {
   bool _wired = false;
   final Map<String, _Connection> _connections = {};
 
+  /// Devices with a connection still winding down (disconnecting, or a
+  /// connect we gave up on that Android hasn't finished yet). A new
+  /// connection to the same device waits for it: the Android plugin keeps
+  /// one connection per device address, so overlapping ones trample each
+  /// other and leak the older one.
+  final Map<String, Future<void>> _windingDown = {};
+
+  /// Ends the connection to [p] in the background, holding back new
+  /// connections to the device until it's done.
+  void _windDown(String key, Future<void> Function() ending) {
+    late final Future<void> done;
+    done = () async {
+      try {
+        await ending();
+      } catch (_) {}
+    }()
+        .whenComplete(() {
+      if (identical(_windingDown[key], done)) _windingDown.remove(key);
+    });
+    _windingDown[key] = done;
+  }
+
+  Future<void> _disconnectQuietly(Peripheral p) async {
+    try {
+      await _manager.disconnect(p).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
   CentralManager get _manager {
     final m = _m ??= CentralManager();
     if (!_wired) {
       _wired = true;
       m.connectionStateChanged.listen((e) {
-        if (e.state == ConnectionState.disconnected) _connections[e.peripheral.uuid.toString()]?._lost();
+        if (e.state != ConnectionState.disconnected) return;
+        final c = _connections[e.peripheral.uuid.toString()];
+        if (c == null) return;
+        // Android has closed this connection itself; nothing to hang up.
+        c._droppedByDevice = true;
+        c._lost();
       });
       m.characteristicNotified.listen((e) {
         final c = _connections[e.peripheral.uuid.toString()];
@@ -71,9 +104,32 @@ class BleCentral {
 
   Stream<DiscoveredEventArgs> get discovered => _manager.discovered;
 
-  Future<void> startScan() => _manager.startDiscovery(serviceUUIDs: [UUID.fromString(kRoomServiceUuid)]);
+  /// When scans were started lately. Android silently stops delivering
+  /// results to an app that starts more than 5 scans in 30 s, so a sixth is
+  /// put off until it wouldn't count.
+  final List<DateTime> _scanStarts = [];
+  Timer? _deferredScan;
+
+  Future<void> startScan() async {
+    _deferredScan?.cancel();
+    _deferredScan = null;
+    final now = DateTime.now();
+    _scanStarts.removeWhere((t) => now.difference(t) > const Duration(seconds: 30));
+    if (_scanStarts.length >= 4) {
+      final wait = const Duration(seconds: 31) - now.difference(_scanStarts.first);
+      _deferredScan = Timer(wait, () {
+        _deferredScan = null;
+        startScan().catchError((Object e) => debugPrint('CallSlot: Bluetooth scan failed ($e)'));
+      });
+      return;
+    }
+    _scanStarts.add(now);
+    await _manager.startDiscovery(serviceUUIDs: [UUID.fromString(kRoomServiceUuid)]);
+  }
 
   Future<void> stopScan() async {
+    _deferredScan?.cancel();
+    _deferredScan = null;
     try {
       await _m?.stopDiscovery();
     } catch (_) {}
@@ -122,6 +178,14 @@ class BleCentral {
 
   Future<_Connection> _open(Peripheral p) async {
     final key = p.uuid.toString();
+    final ending = _windingDown[key];
+    if (ending != null) {
+      // A disconnect takes a moment; an abandoned connect can take up to
+      // ~30 s on Android. Wait briefly, then let the caller try again later
+      // rather than start a second connection to the same device.
+      await ending.timeout(const Duration(seconds: 6), onTimeout: () {});
+      if (_windingDown.containsKey(key)) throw StateError('Still finishing the last connection to this device');
+    }
     var c = _connections[key];
     if (c == null || c._dead) {
       c = _Connection(p, key);
@@ -143,8 +207,31 @@ class BleCentral {
   Future<void> _setUp(_Connection c) async {
     final m = _manager;
     final p = c.peripheral;
+    final connecting = m.connect(p);
     try {
-      await m.connect(p).timeout(const Duration(seconds: 12));
+      await connecting.timeout(const Duration(seconds: 12));
+      c._connected = true;
+    } on TimeoutException {
+      c._dead = true;
+      c._windingDown = true;
+      if (Platform.isAndroid) {
+        // Don't cancel it: Android never reports back on a cancelled pending
+        // connect, so the plugin would keep that connection's resources for
+        // good — and after enough of them the phone can't connect to any
+        // Bluetooth device until Bluetooth is turned off and on. Let Android
+        // finish (then hang up) or give up by itself (~30 s; it cleans up).
+        _windDown(c.key, () => connecting.then((_) => _disconnectQuietly(p)).timeout(const Duration(seconds: 60)));
+      } else {
+        // iOS cancels a pending connect cleanly.
+        _windDown(c.key, () => _disconnectQuietly(p));
+      }
+      rethrow;
+    } catch (_) {
+      // The connect failed by itself; nothing is left open.
+      c._dead = true;
+      rethrow;
+    }
+    try {
       if (Platform.isAndroid) {
         // Android starts at 23 bytes a packet; iOS negotiates by itself.
         try {
@@ -164,9 +251,11 @@ class BleCentral {
           .clamp(20, 512);
     } catch (e) {
       c._dead = true;
-      try {
-        await m.disconnect(p);
-      } catch (_) {}
+      if (!c._windingDown && !c._droppedByDevice) {
+        c._windingDown = true;
+        // Connected, so this disconnect is reported back and cleaned up.
+        _windDown(c.key, () => _disconnectQuietly(p));
+      }
       rethrow;
     }
   }
@@ -183,11 +272,14 @@ class BleCentral {
       // A newer connection to the same device has taken over: leave it be.
       if (!identical(_connections[c.key], c)) return;
       _connections.remove(c.key);
-      unawaited(() async {
-        try {
-          await _manager.disconnect(c.peripheral);
-        } catch (_) {}
-      }());
+      // Only hang up a connection that's actually up. One that never
+      // connected (or failed setting up) is already being wound down by
+      // [_setUp] — cancelling a pending connect here is exactly what leaks
+      // it on Android — and one the device dropped has nothing left to end.
+      if (c._connected && !c._windingDown && !c._droppedByDevice) {
+        c._windingDown = true;
+        _windDown(c.key, () => _disconnectQuietly(c.peripheral));
+      }
     });
   }
 }
@@ -214,6 +306,15 @@ class _Connection {
   int _refs = 0;
   Timer? _idle;
   bool _dead = false;
+
+  /// The connect itself succeeded (setting up may still have failed).
+  bool _connected = false;
+
+  /// Already being ended (or a connect we gave up on is being waited out).
+  bool _windingDown = false;
+
+  /// Android reported the connection gone (and closed it itself).
+  bool _droppedByDevice = false;
 
   GATTCharacteristic? _info;
   GATTCharacteristic? _toGuest;

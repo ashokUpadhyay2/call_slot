@@ -29,6 +29,10 @@ enum Alert {
   /// for when the app may be suspended).
   timeUp(7),
 
+  /// A meeting ran past the time its guest asked for: to the admin and that
+  /// guest (shown live, and scheduled ahead like [timeUp]).
+  overTime(8),
+
   /// Scheduled while the app is in the background: your turn is close.
   headsUp(9);
 

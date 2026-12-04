@@ -7,9 +7,12 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/admin_auth.dart';
+import 'core/background_hosting.dart';
 import 'core/ids.dart';
 import 'core/meeting_log.dart';
 import 'core/notifications.dart';
+import 'core/permission_gate.dart';
+import 'core/room_watch.dart';
 import 'core/sounds.dart';
 import 'models/meeting_record.dart';
 import 'models/member.dart';
@@ -45,6 +48,11 @@ class AppController extends ChangeNotifier {
   /// Rooms the admin has opened before, most recent first.
   List<SavedRoom> savedRooms = const [];
 
+  /// Admins whose rooms opening nearby this person doesn't want to hear
+  /// about. Everyone else's are announced, even with the app closed (see
+  /// [RoomWatch]).
+  List<Member> mutedAdmins = const [];
+
   RoomSession? _session;
   RoomSession? get session => _session;
 
@@ -69,11 +77,23 @@ class AppController extends ChangeNotifier {
   Stream<SwapRequest> get swapPrompts => _swapPrompts.stream;
   final Set<String> _promptedSwaps = {};
 
+  /// Another admin's room showed up nearby while the app is on screen. (With
+  /// the app in the background or closed, Android's alert covers it; see
+  /// [RoomWatch].) Once per room; not for muted admins.
+  Stream<({Member admin, DiscoveredRoom room})> get roomOpenedNearby => _roomOpenedNearby.stream;
+  final StreamController<({Member admin, DiscoveredRoom room})> _roomOpenedNearby = StreamController.broadcast();
+  final Set<String> _announcedRooms = {};
+
+  /// Admins whose names the watch already knows (see [RoomWatch.learn]).
+  final Set<String> _learnedAdmins = {};
+  bool _onScreen = true;
+
   StreamSubscription<RoomEvent>? _sessionEvents;
   String? _lastActiveId;
   bool _seenState = false;
   LinkStatus? _lastLinkStatus;
   bool _wasBackgrounded = false;
+  String? _roomMarkedSeen;
 
   int _failedLogins = 0;
   DateTime? _lockedUntil;
@@ -88,6 +108,11 @@ class AppController extends ChangeNotifier {
   static const _kLog = 'meeting_log_v1';
   static const _kMyMeetings = 'my_meetings_v1';
   static const _kSavedRooms = 'saved_rooms_v1';
+  static const _kMutedAdmins = 'muted_admins_v1';
+  static const _kRoomAlerts = 'room_alerts_on';
+
+  /// From the first build of room alerts, which went to followers only.
+  static const _kOldFollowing = 'following_v1';
   static const _kCompletedCollapsed = 'completed_collapsed';
   static const _kSounds = 'sounds_on';
   static const _kAppearance = 'appearance';
@@ -138,6 +163,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> init() async {
     discovery.addListener(_followRoom);
+    discovery.addListener(_onRoomsNearby);
     _prefs = await SharedPreferences.getInstance();
     _memberId = _prefs.getString(_kId) ?? newId(12);
     await _prefs.setString(_kId, _memberId);
@@ -182,6 +208,21 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    await _prefs.remove(_kOldFollowing);
+    final muted = _prefs.getString(_kMutedAdmins);
+    if (muted != null) {
+      try {
+        mutedAdmins = [
+          for (final m in jsonDecode(muted) as List)
+            if (m is Map) Member.fromJson(Map<String, dynamic>.from(m)),
+        ];
+      } catch (_) {
+        await _prefs.remove(_kMutedAdmins);
+      }
+    }
+    // Also restarts the watch on every launch, in case Android dropped it.
+    _syncWatch();
+
     final saved = _prefs.getString(_kHosted);
     if (saved != null) {
       try {
@@ -212,6 +253,8 @@ class AppController extends ChangeNotifier {
         s.updateSelf(member);
     }
     notifyListeners();
+    // Set up (or renamed): room alerts can run.
+    _syncWatch();
   }
 
   Future<void> continueAsGuest(String name) async {
@@ -249,6 +292,7 @@ class AppController extends ChangeNotifier {
     role = null;
     await _prefs.remove(_kRole);
     notifyListeners();
+    _syncWatch();
   }
 
   Future<void> _setRole(UserRole r) async {
@@ -291,7 +335,22 @@ class AppController extends ChangeNotifier {
       ));
     }
     _attach(session);
+    unawaited(_askToRunUnrestrictedOnce());
     return session;
+  }
+
+  static const _kAskedBattery = 'asked_battery_v1';
+
+  /// The first time this device hosts (or follows an admin), asks Android to
+  /// let the app run without battery limits: phones like OnePlus close
+  /// background apps even with the hosting service running, which would cut
+  /// guests off, and Samsung's "sleeping apps" never get the room alert.
+  /// Queued behind the notification and Bluetooth prompts.
+  Future<void> _askToRunUnrestrictedOnce() async {
+    if (!Platform.isAndroid || (_prefs.getBool(_kAskedBattery) ?? false)) return;
+    if (!await BackgroundHosting.batteryRestricted()) return;
+    await _prefs.setBool(_kAskedBattery, true);
+    await PermissionGate.run(BackgroundHosting.askToRunUnrestricted);
   }
 
   /// Keeps [room] at the top of [savedRooms], replacing one of the same name.
@@ -299,6 +358,47 @@ class AppController extends ChangeNotifier {
     savedRooms = [room, ...savedRooms.where((r) => r.key != room.key)].take(_maxSavedRooms).toList();
     await _prefs.setString(_kSavedRooms, jsonEncode([for (final r in savedRooms) r.toJson()]));
     notifyListeners();
+  }
+
+  /// Alerts when someone opens a room nearby, even with the app closed. On
+  /// unless turned off in the profile.
+  bool get roomAlertsOn => _prefs.getBool(_kRoomAlerts) ?? true;
+
+  bool isMuted(String adminId) => mutedAdmins.any((m) => m.id == adminId);
+
+  /// Whether this person hears when [adminId] opens a room.
+  bool alertsFor(String adminId) => roomAlertsOn && !isMuted(adminId);
+
+  Future<void> setRoomAlertsOn(bool on) async {
+    await _prefs.setBool(_kRoomAlerts, on);
+    notifyListeners();
+    _syncWatch();
+  }
+
+  /// Stops (or restores) alerts for when [admin] opens a room nearby.
+  Future<void> setMuted(Member admin, bool muted) async {
+    if (admin.id == _memberId || muted == isMuted(admin.id)) return;
+    mutedAdmins = [
+      for (final m in mutedAdmins) if (m.id != admin.id) m,
+      if (muted) admin,
+    ];
+    await _prefs.setString(_kMutedAdmins, jsonEncode([for (final m in mutedAdmins) m.toJson()]));
+    notifyListeners();
+    _syncWatch();
+  }
+
+  /// Tells the watch whether to run and whom to skip. Runs once someone has
+  /// set up the app, unless they turned alerts off.
+  void _syncWatch() => unawaited(RoomWatch.configure(
+        enabled: signedIn && roomAlertsOn,
+        selfId: _memberId,
+        muted: [for (final m in mutedAdmins) m.id],
+      ));
+
+  /// So alerts about [admin]'s rooms can name them.
+  void _learn(Member admin) {
+    if (admin.id == _memberId || admin.name.trim().isEmpty) return;
+    if (_learnedAdmins.add('${admin.id}|${admin.name}')) unawaited(RoomWatch.learn(admin));
   }
 
   Future<void> forgetRoom(SavedRoom room) async {
@@ -333,6 +433,9 @@ class AppController extends ChangeNotifier {
     );
     _attach(session);
     session.connect();
+    // Room alerts (and staying in touch with the room) need the app to be
+    // allowed to run in the background on some phones.
+    unawaited(_askToRunUnrestrictedOnce());
     return session;
   }
 
@@ -342,6 +445,8 @@ class AppController extends ChangeNotifier {
     final s = _session;
     if (s == null) return;
     _session = null;
+    _lostRoomCheck?.cancel();
+    _lostRoomCheck = null;
     s.removeListener(_onSessionChanged);
     await _sessionEvents?.cancel();
     _sessionEvents = null;
@@ -366,7 +471,18 @@ class AppController extends ChangeNotifier {
 
   /// Forwarded from the app's lifecycle observer.
   void appLifecycleChanged(AppLifecycleState state) {
-    discovery.setForeground(state == AppLifecycleState.resumed);
+    // "Inactive" alone (the notification shade, a permission prompt, the app
+    // switcher) isn't leaving the app. Stopping and restarting the Bluetooth
+    // scan for each of those gets the app throttled: Android silently stops
+    // delivering scan results after 5 starts in 30 s.
+    if (state == AppLifecycleState.resumed) {
+      discovery.setForeground(true);
+      _onScreen = true;
+      _onRoomsNearby();
+    } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      discovery.setForeground(false);
+      _onScreen = false;
+    }
     switch (state) {
       case AppLifecycleState.hidden || AppLifecycleState.paused:
         _wasBackgrounded = true;
@@ -395,6 +511,24 @@ class AppController extends ChangeNotifier {
     if (room == null || room.port <= 0) return;
     if (!room.onNetwork && !room.nearby) return;
     s.updateCandidates(room.onNetwork ? room.wsCandidates : const [], bluetooth: room.nearby ? room.bluetooth : null);
+    // Gave up on it as gone, but here it is again: rejoin on our own.
+    if (s.status == LinkStatus.failed && s.lostRoom) s.retry();
+  }
+
+  /// Rooms nearby changed. Learns their admins' names (for alerts with the
+  /// app closed), and while the app is on screen says once per room that
+  /// its admin is available, telling the watch it's been seen so Android
+  /// doesn't alert about it again later.
+  void _onRoomsNearby() {
+    final current = _session?.roomId;
+    for (final room in discovery.rooms) {
+      if (room.hostId.isEmpty || room.hostId == _memberId) continue;
+      final admin = Member(id: room.hostId, name: room.hostName);
+      _learn(admin);
+      if (!_onScreen || !alertsFor(admin.id) || room.id == current || !_announcedRooms.add(room.id)) continue;
+      unawaited(RoomWatch.markSeen(adminId: admin.id, roomId: room.id));
+      _roomOpenedNearby.add((admin: admin, room: room));
+    }
   }
 
   Future<void> discardResumable() async {
@@ -409,8 +543,36 @@ class AppController extends ChangeNotifier {
     _session = s;
     s.addListener(_onSessionChanged);
     _sessionEvents = s.events.listen(_events.add);
+    _lostRoomCheck?.cancel();
+    if (s is ClientSession) {
+      _lostRoomCheck = Timer.periodic(const Duration(seconds: 10), (_) => _checkLostRoom());
+    }
     _onSessionChanged();
     notifyListeners();
+  }
+
+  Timer? _lostRoomCheck;
+
+  /// A guest cut off for this long while the room is nowhere to be seen
+  /// (not on the network, not nearby over Bluetooth) stops reconnecting.
+  static const Duration _giveUpAfter = Duration(seconds: 90);
+
+  /// A room that ends can only tell the guests connected at that moment. One
+  /// that was cut off (the admin switched networks, walked out of range…)
+  /// would otherwise show "Reconnecting…" forever. If the room has vanished
+  /// from both Wi-Fi and Bluetooth for a while, say it may have ended;
+  /// [_followRoom] picks it up again if it reappears.
+  void _checkLostRoom() {
+    final s = _session;
+    if (s is! ClientSession || s.status != LinkStatus.reconnecting) return;
+    if (s.cutOffFor < _giveUpAfter || _roomInSight(s)) return;
+    s.giveUp();
+  }
+
+  bool _roomInSight(ClientSession s) {
+    final id = s.roomId;
+    final room = id == null ? null : discovery.roomById(id);
+    return room != null && (room.onNetwork || room.nearby);
   }
 
   void _persistHosted(RoomState? state) {
@@ -444,6 +606,13 @@ class AppController extends ChangeNotifier {
     if (s == null || st == null) return;
     if (s is ClientSession) {
       _recordMine(s, st);
+      // In the room already: no "they opened a room" alert for it later.
+      if (_roomMarkedSeen != st.id) {
+        _roomMarkedSeen = st.id;
+        _announcedRooms.add(st.id);
+        _learn(st.host);
+        unawaited(RoomWatch.markSeen(adminId: st.host.id, roomId: st.id));
+      }
       for (final r in st.swapsTo(s.selfId)) {
         if (_promptedSwaps.add(r.id)) _swapPrompts.add(r);
       }

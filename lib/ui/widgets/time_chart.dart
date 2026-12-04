@@ -134,9 +134,15 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
   }
 
   @override
-  Widget build(BuildContext context) => TickBuilder(
-        // Fast enough for the live bar (and the now line) to visibly creep on.
-        interval: Duration(seconds: widget.st.active == null ? 30 : 2),
+  Widget build(BuildContext context) {
+    final active = widget.st.active;
+    final startedAt = active?.startedAt;
+    return TickBuilder(
+        // During a meeting, every second — lined up with the moment it
+        // started, so its running time counts up second by second, in step
+        // with the clock. Otherwise only the "now" line moves; slowly is fine.
+        interval: Duration(seconds: startedAt == null ? 30 : 1),
+        alignTo: startedAt == null ? null : widget.session.toLocal(startedAt),
         builder: (context) {
           final now = widget.session.now();
           final rows = GuestTimeline.of(widget.st, now);
@@ -166,6 +172,7 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
           );
         },
       );
+  }
 
   Widget _empty() => SizedBox(
         height: 96,
@@ -492,7 +499,9 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = row;
     final last = g.meetings.last;
-    final labelText = _short(g.taken);
+    // The meeting in progress counts up in full ("2m 4s"); finished ones are
+    // summed up shorter ("12m").
+    final labelText = g.live ? fmtElapsed(g.taken) : _short(g.taken);
     // On the right of the last bar if it fits, else to the left of it.
     final labelWidth = labelText.length * 7.4 + 6;
     final lastEnd = max(x(last.end), x(last.start) + 3);
@@ -610,7 +619,8 @@ class _Bar extends StatelessWidget {
 
     Widget bar = TweenAnimationBuilder<double>(
       tween: Tween(end: w),
-      duration: Duration(milliseconds: m.live ? 1900 : 900),
+      // The live bar grows smoothly from one second's tick to the next.
+      duration: Duration(milliseconds: m.live ? 1000 : 900),
       curve: m.live ? Curves.linear : Curves.easeOutCubic,
       builder: (context, v, _) => Container(
         width: v,

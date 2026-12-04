@@ -6,6 +6,7 @@ import '../../app.dart';
 import '../../app_controller.dart';
 import '../../core/format.dart';
 import '../../core/room_engine.dart';
+import '../../core/room_watch.dart';
 import '../../models/member.dart';
 import '../../models/saved_room.dart';
 import '../../models/room_state.dart';
@@ -906,6 +907,15 @@ class _ProfileSheetState extends State<ProfileSheet> {
               ),
               const SizedBox(height: 8),
               _AppearanceRow(value: app.appearance, onChanged: app.setAppearance),
+              if (roomAlertsSupported) ...[
+                const SizedBox(height: 8),
+                _RoomAlertsRow(
+                  on: app.roomAlertsOn,
+                  onChanged: app.setRoomAlertsOn,
+                  muted: app.mutedAdmins,
+                  onUnmute: (m) => app.setMuted(m, false),
+                ),
+              ],
             ],
           ),
         ),
@@ -992,6 +1002,102 @@ class _AppearanceRow extends StatelessWidget {
             height: 44,
           ),
         ),
+      ],
+    ),
+  );
+}
+
+/// "Room alerts": hearing when someone opens a room nearby, even with the app
+/// closed. A switch, what (if anything) keeps alerts from arriving right
+/// now, and the admins muted from the room screen, each with a way back.
+class _RoomAlertsRow extends StatefulWidget {
+  const _RoomAlertsRow({required this.on, required this.onChanged, required this.muted, required this.onUnmute});
+  final bool on;
+  final ValueChanged<bool> onChanged;
+  final List<Member> muted;
+  final ValueChanged<Member> onUnmute;
+
+  @override
+  State<_RoomAlertsRow> createState() => _RoomAlertsRowState();
+}
+
+class _RoomAlertsRowState extends State<_RoomAlertsRow> {
+  late final Future<WatchBlocker?> _blocker = RoomWatch.blocker();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(18),
+      color: Palette.mint.withValues(alpha: 0.06),
+      border: Border.all(color: Palette.mint.withValues(alpha: 0.08)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(widget.on ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash_fill, color: Palette.sage, size: 20),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Room alerts', style: T.headline.copyWith(fontWeight: FontWeight.w500)),
+                  FutureBuilder<WatchBlocker?>(
+                    future: _blocker,
+                    builder: (context, snap) => Text(
+                      !widget.on
+                          ? 'Off: no alert when someone opens a room'
+                          : switch (snap.data) {
+                              WatchBlocker.bluetoothOff => 'Bluetooth is off, so alerts can’t reach you',
+                              WatchBlocker.bluetoothDenied => 'Allow Bluetooth for Call Slot so alerts can reach you',
+                              WatchBlocker.notificationsOff => 'Call Slot’s notifications are off',
+                              null => 'When someone opens a room near you, even with Call Slot closed',
+                            },
+                      style: T.caption.copyWith(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            CupertinoSwitch(
+              value: widget.on,
+              activeTrackColor: Palette.sage,
+              onChanged: (v) {
+                HapticFeedback.selectionClick();
+                widget.onChanged(v);
+              },
+            ),
+          ],
+        ),
+        if (widget.on && widget.muted.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 34),
+            child: Text('MUTED', style: T.caption.copyWith(fontSize: 11, letterSpacing: 1.2, fontWeight: FontWeight.w700)),
+          ),
+          for (final m in widget.muted)
+            Padding(
+              padding: const EdgeInsets.only(left: 34),
+              child: Row(
+                children: [
+                  Avatar(member: m, size: 26),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(m.name, style: T.callout, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 36),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      widget.onUnmute(m);
+                    },
+                    child: Text('Unmute', style: T.callout.copyWith(color: Palette.sage, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ],
     ),
   );
@@ -1175,7 +1281,10 @@ class _JoinQueueSheetState extends State<JoinQueueSheet> {
                     : 'Update your slot')
               : 'Join the queue',
           taking
-              ? 'The queue is full. If $holder agrees, you take their place and they leave the queue.'
+              ? (slot != null && _minutes < slot.minutes
+                    ? 'The queue is full. If $holder agrees, you take their place for $_minutes min '
+                          'and they go right after you with the other ${slot.minutes - _minutes} min.'
+                    : 'The queue is full. If $holder agrees, you take their whole slot and they leave the queue.')
               : 'How much time do you need${with_.isEmpty ? '' : ' with $with_'}?',
         ),
         const SizedBox(height: 18),
@@ -1454,7 +1563,9 @@ class EntryActionsSheet extends StatelessWidget {
         if (canTakeOver && !askedThem) ...[
           const SizedBox(height: 12),
           Text(
-            'The queue is full. If ${entry.member.firstName} agrees, you’ll take #${idx + 1} and they’ll leave the queue.',
+            'The queue is full. Ask ${entry.member.firstName} for some or all of their ${entry.minutes} min: '
+            'you’ll take #${idx + 1}, and they keep whatever you don’t need, right after you. '
+            'Ask for all of it and they leave the queue.',
             style: T.caption,
           ),
         ],
@@ -1482,7 +1593,17 @@ class RoomMenuSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final st = session.state!;
+    final alerts = !session.isHost && roomAlertsSupported;
+    final hearing = alerts && AppScope.read(context).alertsFor(st.host.id);
     final actions = [
+      if (alerts)
+        SheetAction(
+          'alerts',
+          hearing ? CupertinoIcons.bell_slash : CupertinoIcons.bell,
+          hearing
+              ? 'Mute alerts when ${st.host.firstName} opens a room'
+              : 'Alert me when ${st.host.firstName} opens a room',
+        ),
       if (session.isHost)
         const SheetAction(
           'invite',
@@ -1908,6 +2029,8 @@ extension on _SwapPromptSheetState {
     final req = widget.request;
     final asker = Member(id: req.fromMemberId, name: req.fromName);
     final my = st.positionOf(mine.member.id) ?? 0;
+    // Asked for part of my slot: I keep the rest, right after them.
+    final keeps = req.keptFrom(mine);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1925,11 +2048,20 @@ extension on _SwapPromptSheetState {
           ],
         ).animate().fadeIn(duration: 300.ms).scaleXY(begin: 0.85, end: 1, curve: Curves.easeOutBack),
         const SizedBox(height: 18),
-        Text('${req.fromFirstName} wants your slot', textAlign: TextAlign.center, style: T.title),
+        Text(
+          keeps > 0
+              ? '${req.fromFirstName} asks for ${fmtMinutes(req.minutes)} of your slot'
+              : '${req.fromFirstName} wants your slot',
+          textAlign: TextAlign.center,
+          style: T.title,
+        ),
         const SizedBox(height: 6),
         Text(
-          'The queue is full. If you agree, ${req.fromFirstName} takes #$my '
-          '(${fmtMinutes(req.minutes)}) and you leave the queue.',
+          keeps > 0
+              ? 'The queue is full. If you agree, ${req.fromFirstName} takes #$my for '
+                  '${fmtMinutes(req.minutes)} and you go right after with your other ${fmtMinutes(keeps)}.'
+              : 'The queue is full. If you agree, ${req.fromFirstName} takes #$my '
+                  '(${fmtMinutes(req.minutes)}) and you leave the queue.',
           textAlign: TextAlign.center,
           style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.75)),
         ),
@@ -1944,8 +2076,8 @@ extension on _SwapPromptSheetState {
             const SizedBox(width: 10),
             Expanded(
               child: PrimaryButton(
-                label: 'Give it up',
-                icon: CupertinoIcons.person_badge_minus,
+                label: keeps > 0 ? 'Give ${fmtMinutes(req.minutes)}' : 'Give it up',
+                icon: keeps > 0 ? CupertinoIcons.arrow_2_squarepath : CupertinoIcons.person_badge_minus,
                 height: 52,
                 shimmer: false,
                 onTap: () => _answer(true),

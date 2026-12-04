@@ -35,7 +35,9 @@ int _interfaceScore(String name) {
   var score = 0;
   if (n == 'en0' || n.startsWith('wlan')) score += 10;
   if (n.startsWith('en') || n.startsWith('eth')) score += 5;
-  if (const ['pdp', 'rmnet', 'utun', 'bridge', 'awdl', 'llw', 'tun', 'ccmni']
+  // vgate: OnePlus/Oppo's mobile-data gateway; clat/v4-: IPv4 over a mobile
+  // IPv6 network; ppp: dial-up style links.
+  if (const ['pdp', 'rmnet', 'utun', 'bridge', 'awdl', 'llw', 'tun', 'ccmni', 'vgate', 'clat', 'v4-', 'ppp']
       .any(n.contains)) {
     score -= 20;
   }

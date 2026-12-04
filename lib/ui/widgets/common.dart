@@ -9,9 +9,20 @@ import '../../theme/app_theme.dart';
 
 /// Rebuilds every [interval] — for countdowns and ETAs.
 class TickBuilder extends StatefulWidget {
-  const TickBuilder({super.key, required this.builder, this.interval = const Duration(seconds: 1)});
+  const TickBuilder({
+    super.key,
+    required this.builder,
+    this.interval = const Duration(seconds: 1),
+    this.alignTo,
+  });
   final WidgetBuilder builder;
   final Duration interval;
+
+  /// Ticks land just after [alignTo] + a whole number of [interval]s (this
+  /// device's clock). Give the start of what's being timed, so a seconds
+  /// count rolls over exactly on each tick — never skipping or repeating a
+  /// second. Without it, ticks line up with the clock's whole intervals.
+  final DateTime? alignTo;
 
   @override
   State<TickBuilder> createState() => _TickBuilderState();
@@ -20,11 +31,39 @@ class TickBuilder extends StatefulWidget {
 class _TickBuilderState extends State<TickBuilder> {
   Timer? _t;
 
+  /// A tick lands this long after the boundary, so a value computed from
+  /// "now" has certainly moved on (timers can fire a hair early).
+  static const int _marginMs = 30;
+
   @override
   void initState() {
     super.initState();
-    _t = Timer.periodic(widget.interval, (_) {
-      if (mounted) setState(() {});
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(TickBuilder old) {
+    super.didUpdateWidget(old);
+    // A new pace (e.g. a meeting just started) takes effect right away,
+    // rather than whatever the widget was first built with.
+    if (old.interval != widget.interval || old.alignTo != widget.alignTo) _schedule();
+  }
+
+  /// One tick at a time, each worked out from the clock, so they don't
+  /// drift off the boundaries.
+  void _schedule() {
+    _t?.cancel();
+    final every = widget.interval.inMilliseconds;
+    if (every <= 0) return;
+    final anchor = widget.alignTo ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final since = DateTime.now().difference(anchor).inMilliseconds;
+    // Dart's % is never negative for a positive divisor.
+    var wait = every - since % every + _marginMs;
+    if (wait > every) wait -= every;
+    _t = Timer(Duration(milliseconds: wait), () {
+      if (!mounted) return;
+      setState(() {});
+      _schedule();
     });
   }
 

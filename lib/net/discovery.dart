@@ -81,6 +81,9 @@ class DiscoveredRoom {
   String emoji = '💬';
   String meetingWith = '';
   String hostName = '';
+
+  /// The admin's member id, once the room's details have been read.
+  String hostId = '';
   List<String> ips = const [];
   String? hostname;
   int port = 0;
@@ -628,7 +631,8 @@ class DiscoveryService extends ChangeNotifier {
       ..name = text('name') ?? room.name
       ..emoji = text('emoji') ?? room.emoji
       ..meetingWith = json['with'] is String ? json['with'] as String : room.meetingWith
-      ..hostName = host is Map && host['name'] is String ? host['name'] as String : room.hostName;
+      ..hostName = host is Map && host['name'] is String ? host['name'] as String : room.hostName
+      ..hostId = host is Map && host['id'] is String ? host['id'] as String : room.hostId;
     return true;
   }
 

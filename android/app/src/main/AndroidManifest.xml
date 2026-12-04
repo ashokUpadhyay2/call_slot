@@ -18,6 +18,11 @@
     <!-- Keeps a hosted room answering guests while the app is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Asking once to be left out of battery optimisation: some phones
+         (OnePlus, Xiaomi, …) close background apps despite the service. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Restarts the watch for followed admins' rooms after the phone restarts. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
         android:label="Call Slot"
         android:name="${applicationName}"
@@ -54,6 +59,20 @@
             android:exported="false"
             android:stopWithTask="true"
             android:foregroundServiceType="connectedDevice" />
+        <!-- Alerts a guest when an admin they follow opens a room nearby, with
+             the app closed: Android's Bluetooth scan results and the watch's
+             alarms (RoomWatch.kt). -->
+        <receiver
+            android:name=".RoomWatchReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".RoomWatchBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Delivers the scheduled "your turn is coming up" reminder. -->
         <receiver
             android:exported="false"
