@@ -175,21 +175,18 @@ void main() {
     await g.up();
     await pumpFor(t, const Duration(milliseconds: 380));
     await capture(t, 'admin_09_flying');
-    expect(host.state.active, isNull);
     expect(host.state.completed.single.member.id, 'bot-ana');
+    // Cat was next in line: her meeting starts on its own.
+    expect(host.state.active?.member.id, 'bot-cat');
     await pumpFor(t, const Duration(milliseconds: 520));
     await capture(t, 'admin_10_landed');
 
-    // Then it offers to plan the next meeting.
-    await pumpUntilFound(t, find.text('Next meeting with Ana?'), timeout: const Duration(seconds: 5));
-    await pumpFor(t, const Duration(milliseconds: 700));
-    await capture(t, 'admin_11_next_sheet');
-    await t.tap(find.textContaining('Tomorrow evening'));
+    // No "next meeting" sheet pops up: Cat's card is already in the dock.
     await pumpFor(t, const Duration(milliseconds: 1500));
-    expect(host.state.completed.single.next, startsWith('Tomorrow evening'));
-    expect(controllerOf(t).meetingLog.records.single.next, startsWith('Tomorrow evening'));
-    await t.scrollUntilVisible(find.textContaining('Next: Tomorrow evening'), 200,
-        scrollable: find.byType(Scrollable).first);
+    expect(find.textContaining('Next meeting with'), findsNothing);
+    await capture(t, 'admin_11_next_started');
+    expect(controllerOf(t).meetingLog.records.single.guestName, 'Ana Lopez');
+    await t.scrollUntilVisible(find.text('Completed'), 200, scrollable: find.byType(Scrollable).first);
     await pumpFor(t, const Duration(milliseconds: 800));
     await capture(t, 'admin_12_completed');
 

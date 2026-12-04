@@ -1030,7 +1030,6 @@ class CompletedCard extends StatelessWidget {
     required this.session,
     required this.anchorKey,
     this.landingId,
-    this.onTapEntry,
     this.collapsed = false,
     this.onToggle,
   });
@@ -1047,9 +1046,6 @@ class CompletedCard extends StatelessWidget {
 
   /// A meeting still flying in: its row waits for it, then appears.
   final String? landingId;
-
-  /// Admin only: plan the next meeting for this person.
-  final void Function(QueueEntry entry)? onTapEntry;
 
   static const double rowHeight = 64;
 
@@ -1143,61 +1139,34 @@ class CompletedCard extends StatelessWidget {
 
   Widget _row(BuildContext context, QueueEntry e) {
     final isMe = e.member.id == session.selfId;
-    final row = Pressable(
-      onTap: onTapEntry == null ? null : () => onTapEntry!(e),
-      pressedScale: 0.97,
-      haptic: onTapEntry != null,
-      dimWhenDisabled: false,
-      child: SizedBox(
-        height: rowHeight,
-        child: Row(
-          children: [
-            Avatar(member: e.member, size: 36),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(isMe ? 'You' : e.member.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.callout),
-                  const SizedBox(height: 2),
-                  if (e.next.isNotEmpty)
-                    Row(
-                      children: [
-                        Icon(CupertinoIcons.calendar, size: 12, color: Palette.mint),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text('Next: ${e.next}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: T.caption.copyWith(fontSize: 12, color: Palette.mint)),
-                        ),
-                      ],
-                    )
-                  else
-                    Text(
-                      'Took ${fmtElapsed(e.actual!)} · asked ${fmtMinutes(e.minutes)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: T.caption.copyWith(fontSize: 12),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (onTapEntry != null && e.next.isEmpty)
-              const Tag('PLAN NEXT', icon: CupertinoIcons.calendar_badge_plus)
-            else ...[
-              // The planned next meeting needs the room more than the bar does.
-              if (e.next.isEmpty) ...[
-                _RatioBar(ratio: e.actual!.inSeconds / max(1, e.planned.inSeconds)),
-                const SizedBox(width: 10),
+    final row = SizedBox(
+      height: rowHeight,
+      child: Row(
+        children: [
+          Avatar(member: e.member, size: 36),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(isMe ? 'You' : e.member.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.callout),
+                const SizedBox(height: 2),
+                Text(
+                  'Took ${fmtElapsed(e.actual!)} · asked ${fmtMinutes(e.minutes)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: T.caption.copyWith(fontSize: 12),
+                ),
               ],
-              Text(fmtTime(session.toLocal(e.endedAt!), use24h: _use24h(context)),
-                  style: T.caption.copyWith(fontSize: 12, fontFeatures: T.tabular)),
-            ],
-          ],
-        ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _RatioBar(ratio: e.actual!.inSeconds / max(1, e.planned.inSeconds)),
+          const SizedBox(width: 10),
+          Text(fmtTime(session.toLocal(e.endedAt!), use24h: _use24h(context)),
+              style: T.caption.copyWith(fontSize: 12, fontFeatures: T.tabular)),
+        ],
       ),
     );
     if (e.id != landingId) return KeyedSubtree(key: ValueKey(e.id), child: row);
@@ -1287,7 +1256,7 @@ class RoomDock extends StatelessWidget {
     required this.onInvite,
     required this.onComplete,
     required this.onAskForSlot,
-    this.activeKey,
+    this.activeKeyFor,
     this.inline = false,
   });
 
@@ -1303,8 +1272,9 @@ class RoomDock extends StatelessWidget {
   /// A guest outside a full queue wants someone's slot.
   final VoidCallback onAskForSlot;
 
-  /// Marks the admin's meeting card, so completing it can fly into the list.
-  final GlobalKey? activeKey;
+  /// Marks the admin's card for a meeting, so completing it can fly into the
+  /// list. A key per meeting (see the switcher in [build]).
+  final GlobalKey Function(String entryId)? activeKeyFor;
   final bool inline;
 
   @override
@@ -1348,7 +1318,9 @@ class RoomDock extends StatelessWidget {
           radius: 29,
           onCompleted: (rect) => onComplete(a, rect),
           child: KeyedSubtree(
-            key: activeKey,
+            // Not one key for every meeting: as the next one starts right
+            // after, the switcher still shows this card on its way out.
+            key: activeKeyFor?.call(a.id),
             child: TickBuilder(
               // Counts up second by second, in step with the timeline above.
               interval: const Duration(seconds: 1),

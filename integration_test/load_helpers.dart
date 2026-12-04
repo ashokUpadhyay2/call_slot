@@ -118,9 +118,9 @@ Future<Map<String, int>> churnBots(List<Bot> bots, DateTime end, {String? target
 }
 
 /// Answers whatever the app put up meanwhile: "You're up!", a swap request,
-/// "Next meeting with …?". Returns what it answered.
+/// a request for its slot. Returns what it answered.
 Future<String?> answerPrompts(WidgetTester t, Random r) async {
-  for (final label in ['On my way', 'Swap', 'Decline', 'Keep my slot', 'Not now']) {
+  for (final label in ['On my way', 'Swap', 'Decline', 'Keep my slot']) {
     final f = find.text(label).hitTestable();
     if (f.evaluate().isEmpty) continue;
     // Swap prompts: accept about half of them.

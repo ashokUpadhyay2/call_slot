@@ -45,13 +45,6 @@ class MeetingLog extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setNext(String id, String next) {
-    final i = _records.indexWhere((r) => r.id == id);
-    if (i < 0 || _records[i].next == next) return;
-    _records[i] = _records[i].copyWith(next: next);
-    notifyListeners();
-  }
-
   List<Map<String, dynamic>> toJson() => [for (final r in _records) r.toJson()];
 
   factory MeetingLog.fromJson(List<dynamic> json) => MeetingLog([

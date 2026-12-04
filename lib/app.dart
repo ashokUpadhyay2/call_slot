@@ -329,8 +329,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         n.show(Alert.turn, 'You’re up!', '$with_ is ready for you. Head in now.');
       case 'finished':
         n.show(Alert.meeting, 'Meeting complete', e.subtitle);
-      case 'next':
-        n.show(Alert.meeting, e.title, e.subtitle);
       case 'moved' || 'removed' || 'swapped' || 'swap_declined':
         n.show(Alert.spot, e.title, e.subtitle);
       case 'swapped_in':
@@ -368,7 +366,7 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     if (!_foreground) _notify(e, s, mine: mine, aboutMe: aboutMe);
     switch (e.kind) {
       // Meant for one person only.
-      case 'swap_request' || 'swap_declined' || 'next' when !aboutMe:
+      case 'swap_request' || 'swap_declined' when !aboutMe:
         return;
       // The swap prompt pops up for this one (see [_onSwapRequest]).
       case 'swap_request':
@@ -411,7 +409,6 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         'over_time' => CupertinoIcons.timer,
         'swap_request' => CupertinoIcons.arrow_2_squarepath,
         'swap_declined' => CupertinoIcons.xmark_circle_fill,
-        'next' => CupertinoIcons.calendar_badge_plus,
         'window' => CupertinoIcons.calendar,
         'presence' => CupertinoIcons.person_fill,
         'error' => CupertinoIcons.exclamationmark_circle_fill,

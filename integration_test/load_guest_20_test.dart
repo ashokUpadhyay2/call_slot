@@ -98,19 +98,22 @@ void main() {
       Future<void> adminLoop() async {
         while (DateTime.now().isBefore(end)) {
           await Future<void>.delayed(Duration(milliseconds: 3000 + adminRng.nextInt(3000)));
-          final st = host.state;
-          final mine = st.entryOf(me);
-          if (st.active != null) {
-            host.send('finish', {'id': st.active!.id});
-          } else if (mine != null && mine.isWaiting && adminRng.nextInt(4) == 0) {
-            // The admin moves the app's guest to the front and calls them in.
+          final mine = host.state.entryOf(me);
+          if (mine != null && mine.isWaiting && adminRng.nextInt(4) == 0) {
+            // The admin moves the app's guest to the front, so they're called
+            // in as soon as the meeting in progress ends.
             host.send('move', {'id': mine.id, 'delta': -40});
             await Future<void>.delayed(const Duration(milliseconds: 1500));
-            final up = host.state.upNext;
-            if (up != null) host.send('start', {'id': up.id});
-            if (up?.member.id == me) calledIn++;
-          } else if (st.upNext != null) {
-            host.send('start', {'id': st.upNext!.id});
+          }
+          final st = host.state;
+          final next = st.waiting.firstOrNull;
+          if (st.active != null) {
+            // Ends it; the next person goes straight in.
+            host.send('finish', {'id': st.active!.id});
+            if (next?.member.id == me) calledIn++;
+          } else if (next != null) {
+            host.send('start', {'id': next.id});
+            if (next.member.id == me) calledIn++;
           }
         }
       }

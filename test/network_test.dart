@@ -132,18 +132,13 @@ void main() {
     await until(() => guestEvents.where((e) => e.isError).length > errors);
     expect(h.state.active?.member.id, 'ana');
 
+    // Ana's meeting ends and Ben's starts on its own: nobody taps "Start".
     h.send('finish', {'id': h.state.active!.id});
-    await until(() => c.state?.upNext?.member.id == 'ben');
+    await until(() => c2.state?.active?.member.id == 'ben');
     expect(log.records.single.guestName, 'Ana');
-
-    // The admin plans a follow-up; it lands in the log and Ana hears about it.
-    h.send('set_next', {'id': log.records.single.id, 'text': 'Next week'});
-    await until(() => guestEvents.any((e) => e.kind == 'next' && e.targetId == 'ana'));
-    expect(log.records.single.next, 'Next week');
 
     // Ben finishes too. Meeting history stays on the admin's device: a guest
     // who asks for it is turned away and sent nothing.
-    h.send('start', {'id': h.state.upNext!.id});
     h.send('finish', {'id': h.state.active!.id});
     expect(log.records.map((r) => r.guestName), ['Ben', 'Ana']);
     expect(log.records.firstWhere((r) => r.guestId == 'ben').note, 'Private');

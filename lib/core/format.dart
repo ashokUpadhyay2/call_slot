@@ -63,21 +63,3 @@ String greetingFor(DateTime t) {
   if (t.hour < 17) return 'Good afternoon';
   return 'Good evening';
 }
-
-/// Quick picks for a tentative next meeting, each spelled out with the day it
-/// points at so it still reads right days later ("Next week · Mon 7 Dec").
-List<String> nextMeetingPresets(DateTime now) {
-  final today = DateTime(now.year, now.month, now.day);
-  DateTime plus(int days) => DateTime(today.year, today.month, today.day + days);
-  final nextMonday = plus(8 - today.weekday);
-  final nextMonth = DateTime(today.year, today.month + 1);
-  return [
-    if (now.hour < 18) 'Later today',
-    'Tomorrow morning · ${fmtDay(plus(1))}',
-    'Tomorrow evening · ${fmtDay(plus(1))}',
-    'In 2 days · ${fmtDay(plus(2))}',
-    'Next week · w/c ${fmtDay(nextMonday)}',
-    'In 2 weeks · ${fmtDay(plus(14))}',
-    'Next month · ${monthName(nextMonth.month)}${nextMonth.year == today.year ? '' : ' ${nextMonth.year}'}',
-  ];
-}

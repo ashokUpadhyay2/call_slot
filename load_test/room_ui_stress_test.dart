@@ -23,6 +23,7 @@ import 'package:call_slot/net/room_session.dart';
 import 'package:call_slot/theme/app_theme.dart';
 import 'package:call_slot/ui/screens/history_screen.dart';
 import 'package:call_slot/ui/screens/room_screen.dart';
+import 'package:call_slot/ui/screens/room_widgets.dart' show MeetingTile;
 import 'package:call_slot/ui/sheets/sheets.dart';
 import 'package:call_slot/ui/widgets/liquid_background.dart';
 import 'package:call_slot/ui/widgets/time_chart.dart';
@@ -208,23 +209,21 @@ Future<Fixture> _buildRoom({required bool asGuest}) async {
     b.send('join', {'minutes': 5 + rng.nextInt(26), 'note': notes[rng.nextInt(notes.length)]});
   }
   await _wait(() => h.state.waiting.length == n, 'all bots in line');
-  // Ten meetings happen; half get a next meeting planned; those ten line up again.
+  // Ten meetings happen (each finish calls in the next person); those ten
+  // line up again.
+  h.send('start', {'id': h.state.upNext!.id});
   for (var i = 0; i < 10; i++) {
-    h.send('start', {'id': h.state.upNext!.id});
     h.send('finish', {'id': h.state.active!.id});
-  }
-  for (final e in h.state.completed.take(5)) {
-    h.send('set_next', {'id': e.id, 'text': 'Tomorrow evening · Tue 8 Dec'});
   }
   for (final b in f.bots) {
     if (h.state.entryOf(b.member.id) == null) b.send('join', {'minutes': 10, 'note': 'Follow-up'});
   }
-  await _wait(() => h.state.waiting.length == n, 'follow-ups back in line');
+  await _wait(() => h.state.queue.length == n, 'follow-ups back in line'); // one of them in a meeting
   if (asGuest) {
     f.guest!.send('join', {'minutes': 25, 'note': notes[5]});
     await _wait(() => h.state.entryOf('me') != null, 'me in line');
   }
-  h.send('start', {'id': h.state.upNext!.id});
+  if (h.state.active == null) h.send('start', {'id': h.state.upNext!.id});
   // Two swap requests: between bots, and one to me / to someone near the top.
   final w = h.state.waiting;
   f.bots.firstWhere((b) => b.member.id == w[6].member.id).send('swap_request', {'id': w[7].id});
@@ -514,34 +513,46 @@ void main() {
   // ---------------------------------------------------------------------------
   // Deterministic repros for what the churn turned up.
 
-  for (final gapMs in [150, 700]) {
-    testWidgets('repro: admin completes a meeting and starts the next ${gapMs}ms later', (t) async {
-      final f = (await t.runAsync(() => _buildRoom(asGuest: false)))!;
-      final found = Findings();
-      addTearDown(() => _resetView(t));
-      final h = f.host;
-      try {
-        _setView(t, _sizes[1].$2, _sizes[1].$3, 1.0);
-        await t.pumpWidget(_app(f.app, RoomScreen(session: h)));
-        await _frames(t, const Duration(milliseconds: 1500));
-        await _capture(t, found, () => 'gap ${gapMs}ms', () async {
-          for (var i = 0; i < 3; i++) {
-            h.send('finish', {'id': h.state.active!.id}); // swipe to complete
-            await _frames(t, Duration(milliseconds: gapMs), step: const Duration(milliseconds: 16));
-            h.send('start', {'id': h.state.upNext!.id}); // "Start meeting" with the next person
-            await _frames(t, const Duration(milliseconds: 1500), step: const Duration(milliseconds: 16));
+  // Completing a meeting calls in the next person at once, so the dock swaps
+  // one meeting card for the next while the old one is still fading out.
+  testWidgets('repro: admin swipes meetings complete back to back', (t) async {
+    final f = (await t.runAsync(() => _buildRoom(asGuest: false)))!;
+    final found = Findings();
+    addTearDown(() => _resetView(t));
+    final h = f.host;
+    try {
+      _setView(t, _sizes[1].$2, _sizes[1].$3, 1.0);
+      await t.pumpWidget(_app(f.app, RoomScreen(session: h)));
+      await _frames(t, const Duration(milliseconds: 1500));
+      await _capture(t, found, () => 'back to back', () async {
+        for (var i = 0; i < 3; i++) {
+          final before = h.state.active!;
+          final next = h.state.waiting.first;
+          final tile = find
+              .ancestor(of: find.textContaining('swipe when done'), matching: find.byType(MeetingTile))
+              .hitTestable();
+          final g = await t.startGesture(t.getCenter(tile.first));
+          for (var s = 0; s < 14; s++) {
+            await g.moveBy(const Offset(22, 0));
+            await t.pump(const Duration(milliseconds: 16));
           }
-        });
-        found.renders = 3;
-      } finally {
-        await t.pumpWidget(const SizedBox());
-        await t.pump(const Duration(seconds: 5));
-        await t.runAsync(f.close);
-      }
-      found.report('repro dock gap ${gapMs}ms');
-      expect(found.byKind, isEmpty);
-    }, timeout: const Timeout(Duration(minutes: 3)));
-  }
+          await g.up();
+          await _frames(t, const Duration(milliseconds: 1500), step: const Duration(milliseconds: 16));
+          expect(h.state.completed.first.id, before.id);
+          expect(h.state.active?.id, next.id, reason: 'the next person goes straight in');
+          expect(find.textContaining('Start with'), findsNothing);
+          expect(find.textContaining('Next meeting with'), findsNothing);
+        }
+      });
+      found.renders = 3;
+    } finally {
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 5));
+      await t.runAsync(f.close);
+    }
+    found.report('repro dock back to back');
+    expect(found.byKind, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   testWidgets('repro: tapping chart rows A, B, A quickly', (t) async {
     final f = (await t.runAsync(() => _buildRoom(asGuest: false)))!;

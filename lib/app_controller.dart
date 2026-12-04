@@ -458,17 +458,6 @@ class AppController extends ChangeNotifier {
     await s.close(end: end);
   }
 
-  /// Plans the next meeting for someone already met. Goes through the room
-  /// when the meeting is still in it, so the guest hears about it.
-  void setNextMeeting(MeetingRecord record, String text) {
-    final s = _session;
-    if (s is HostSession && s.state.history.any((e) => e.id == record.id)) {
-      s.send('set_next', {'id': record.id, 'text': text});
-    } else {
-      meetingLog.setNext(record.id, text.trim());
-    }
-  }
-
   /// Forwarded from the app's lifecycle observer.
   void appLifecycleChanged(AppLifecycleState state) {
     // "Inactive" alone (the notification shade, a permission prompt, the app
@@ -628,13 +617,13 @@ class AppController extends ChangeNotifier {
 }
 
 extension on AppController {
-  /// Keeps a guest's own finished meetings (and the next meeting the admin
-  /// plans for them later) in [myMeetings], in this device's clock.
+  /// Keeps a guest's own finished meetings (and later edits to them) in
+  /// [myMeetings], in this device's clock.
   void _recordMine(ClientSession s, RoomState st) {
     for (final e in st.history) {
       if (!e.isDone || e.member.id != s.selfId || e.startedAt == null || e.endedAt == null) continue;
       final prev = myMeetings.byId(e.id);
-      if (prev != null && prev.next == e.next && prev.note == e.note) continue;
+      if (prev != null && prev.note == e.note) continue;
       myMeetings.upsert(MeetingRecord.fromEntry(e, st, clockOffset: s.clockOffset));
     }
   }

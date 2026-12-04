@@ -68,7 +68,7 @@ void main() {
       expect(rec.agenda, 'Technical Discussions');
       expect(rec.meetingWith, 'Priya Sharma');
       expect(MeetingRecord.fromJson(rec.toJson()).agenda, 'Technical Discussions');
-      expect(rec.copyWith(next: 'Next week').agenda, 'Technical Discussions');
+      expect(rec.copyWith(note: 'Follow-up').agenda, 'Technical Discussions');
       expect(MeetingRecord.fromJson(rec.toJson()..remove('ag')).agenda, '');
     });
 

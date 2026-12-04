@@ -105,11 +105,12 @@ void main() {
     expect(e.apply('ana', {'t': 'leave', 'id': anaId}, late).error, isNotNull);
     expect(e.state.active?.member.id, 'ana');
 
+    // Ana's meeting ends and Ben, next in line, goes straight in.
     final r = e.apply('host', {'t': 'finish', 'id': anaId}, late);
-    expect(r.events.map((x) => x.kind), containsAll(['finished', 'called']));
-    expect(r.events.firstWhere((x) => x.kind == 'called').targetId, 'ben');
-    expect(e.state.active, isNull);
-    expect(e.state.upNext?.member.id, 'ben');
+    expect(r.events.map((x) => x.kind), ['finished', 'started']);
+    expect(r.events.last.targetId, 'ben');
+    expect(e.state.active?.member.id, 'ben');
+    expect(e.state.active?.startedAt, late);
     expect(e.state.completed.single.actual, min(14));
   });
 
@@ -190,18 +191,44 @@ void main() {
     expect(e.state.waiting.first.member.id, 'ana');
   });
 
-  test('the admin notes a tentative next meeting; only the guest is told', () {
+  test('when a meeting ends, the next person in line goes straight in', () {
+    final e = engine();
+    for (final g in ['ana', 'ben', 'cat']) {
+      e.apply(g, {'t': 'join', 'minutes': 10}, t0);
+    }
+    e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
+    // Cat's request for Ben's slot dies as Ben's meeting starts.
+    e.apply('cat', {'t': 'swap_request', 'id': idOf(e, 'ben')}, t0);
+
+    final end = t0.add(min(8));
+    final r = e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, end);
+    expect(r.events.map((x) => x.kind), ['finished', 'started']);
+    expect(r.events.last.targetId, 'ben');
+    expect(e.state.active?.member.id, 'ben');
+    expect(e.state.active?.startedAt, end);
+    expect(e.state.waiting.map((x) => x.member.id), ['cat']);
+    expect(e.state.completed.single.member.id, 'ana');
+    expect(e.state.swaps, isEmpty);
+
+    // Removing the person in the meeting ends it the same way.
+    final removed = e.apply('host', {'t': 'leave', 'id': idOf(e, 'ben')}, end.add(min(5)));
+    expect(removed.events.map((x) => x.kind), ['finished', 'started']);
+    expect(e.state.active?.member.id, 'cat');
+
+    // Nobody left: the room waits for the next guest.
+    final last = e.apply('host', {'t': 'finish', 'id': idOf(e, 'cat')}, end.add(min(15)));
+    expect(last.events.map((x) => x.kind), ['finished']);
+    expect(e.state.active, isNull);
+    expect(e.state.queue, isEmpty);
+  });
+
+  test('planning a next meeting is no longer an action', () {
     final e = engine();
     e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
     final anaId = idOf(e, 'ana');
     e.apply('host', {'t': 'start', 'id': anaId}, t0);
     e.apply('host', {'t': 'finish', 'id': anaId}, t0.add(min(8)));
-
-    expect(e.apply('ana', {'t': 'set_next', 'id': anaId, 'text': 'Never'}, t0).error, isNotNull);
-    final r = e.apply('host', {'t': 'set_next', 'id': anaId, 'text': 'Tomorrow evening · Sun 15 Nov'}, t0);
-    expect(r.events.single.kind, 'next');
-    expect(r.events.single.targetId, 'ana');
-    expect(e.state.completed.single.next, 'Tomorrow evening · Sun 15 Nov');
+    expect(e.apply('host', {'t': 'set_next', 'id': anaId, 'text': 'Next week'}, t0).error, 'Unknown action.');
   });
 
   test('the admin can extend availability but not cut into the queue', () {
@@ -283,12 +310,12 @@ void main() {
     expect(e.checkTime(start.add(min(44))).events, isEmpty);
     expect(e.checkTime(start.add(min(45))).events.single.kind, 'over_time');
 
-    // The next guest's meeting has its own.
+    // The next guest, called in as Ana's meeting ends, has their own.
     e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, start.add(min(46)));
-    expect(e.activeDueAt, isNull);
-    e.apply('host', {'t': 'start', 'id': idOf(e, 'ben')}, start.add(min(47)));
-    expect(e.checkTime(start.add(min(56))).events, isEmpty);
-    final benOver = e.checkTime(start.add(min(57))).events.single;
+    expect(e.state.active?.member.id, 'ben');
+    expect(e.activeDueAt, start.add(min(56)));
+    expect(e.checkTime(start.add(min(55))).events, isEmpty);
+    final benOver = e.checkTime(start.add(min(56))).events.single;
     expect((benOver.kind, benOver.targetId), ('over_time', 'ben'));
   });
 
@@ -449,7 +476,7 @@ void main() {
   });
 
   test('meeting history groups by guest name, newest first', () {
-    MeetingRecord rec(String id, String name, int day, {String next = ''}) => MeetingRecord(
+    MeetingRecord rec(String id, String name, int day, {String note = ''}) => MeetingRecord(
           id: id,
           guestId: name,
           guestName: name,
@@ -458,22 +485,22 @@ void main() {
           minutes: 15,
           startedAt: DateTime(2026, 11, day, 10),
           endedAt: DateTime(2026, 11, day, 10, 12),
-          next: next,
+          note: note,
         );
     final log = MeetingLog([
       rec('1', 'Ana', 10),
       rec('2', 'ben', 12),
-      rec('3', 'Ana ', 13, next: 'Next week'),
+      rec('3', 'Ana ', 13, note: 'Promo'),
       rec('4', 'Ben', 11),
     ]);
     final groups = groupByGuest(log.records);
     expect(groups.map((g) => g.name), ['Ana', 'ben']);
     expect(groups.first.meetings.map((m) => m.id), ['3', '1']);
-    expect(groups.first.meetings.first.next, 'Next week');
+    expect(groups.first.meetings.first.note, 'Promo');
 
-    log.setNext('1', 'Tomorrow');
+    log.upsert(log.byId('1')!.copyWith(note: 'Follow-up'));
     final restored = MeetingLog.fromJson(log.toJson());
-    expect(restored.byId('1')?.next, 'Tomorrow');
+    expect(restored.byId('1')?.note, 'Follow-up');
     expect(restored.records.first.id, '3');
   });
 }

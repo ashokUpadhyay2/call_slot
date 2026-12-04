@@ -29,7 +29,6 @@ class HistoryFilter {
     this.from,
     this.to,
     this.length = HistoryLength.any,
-    this.plannedOnly = false,
     this.oldestFirst = false,
   });
 
@@ -39,14 +38,11 @@ class HistoryFilter {
   final DateTime? from;
   final DateTime? to;
   final HistoryLength length;
-
-  /// Only meetings with a next meeting planned.
-  final bool plannedOnly;
   final bool oldestFirst;
 
   /// How many filters narrow the list (the sort order doesn't count).
   int get active =>
-      (period == HistoryPeriod.all ? 0 : 1) + (length == HistoryLength.any ? 0 : 1) + (plannedOnly ? 1 : 0);
+      (period == HistoryPeriod.all ? 0 : 1) + (length == HistoryLength.any ? 0 : 1);
 
   bool get isDefault => active == 0 && !oldestFirst;
 
@@ -55,7 +51,6 @@ class HistoryFilter {
     DateTime? from,
     DateTime? to,
     HistoryLength? length,
-    bool? plannedOnly,
     bool? oldestFirst,
   }) =>
       HistoryFilter(
@@ -63,7 +58,6 @@ class HistoryFilter {
         from: from ?? this.from,
         to: to ?? this.to,
         length: length ?? this.length,
-        plannedOnly: plannedOnly ?? this.plannedOnly,
         oldestFirst: oldestFirst ?? this.oldestFirst,
       );
 
@@ -88,7 +82,6 @@ class HistoryFilter {
     final (start: s0, :end) = range(now);
     if (s0 != null && start.isBefore(s0)) return false;
     if (end != null && !start.isBefore(end)) return false;
-    if (plannedOnly && r.next.trim().isEmpty) return false;
     final asked = Duration(minutes: r.minutes);
     return switch (length) {
       HistoryLength.any => true,
@@ -123,7 +116,6 @@ String meetingsCsv(Iterable<MeetingRecord> records, {DateTime Function(DateTime 
       'Room',
       'Agenda',
       'Topic',
-      'Next meeting',
     ],
     for (final r in records)
       [
@@ -138,7 +130,6 @@ String meetingsCsv(Iterable<MeetingRecord> records, {DateTime Function(DateTime 
         r.roomName,
         r.agenda,
         r.note,
-        r.next,
       ],
   ];
   return '﻿${rows.map((row) => row.map(_cell).join(',')).join('\r\n')}\r\n';

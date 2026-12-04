@@ -106,7 +106,6 @@ class RoomEngine {
       'swap_request' => _swapRequest(actorId, isHost, entry, msg, now),
       'swap_respond' => _swapRespond(actorId, msg, now),
       'swap_cancel' => _swapCancel(actorId, isHost, msg),
-      'set_next' => _setNext(actorId, isHost, msg),
       'set_window' => _setWindow(actorId, isHost, msg, now),
       'clear_history' => isHost
           ? _commit(() => _state = _state.copyWith(history: const []))
@@ -202,24 +201,33 @@ class RoomEngine {
     _commit(() => _state = _state.copyWith(
           queue: [started, ..._state.queue.where((e) => e.id != entry.id)],
         ));
-    return EngineResult(changed: true, events: [
-      RoomEvent(
-        kind: 'started',
-        title: '${entry.member.firstName} is meeting ${_with()}',
-        subtitle: '${entry.minutes} min requested',
-        actorId: _state.host.id,
-        targetId: entry.member.id,
-      ),
-    ]);
+    return EngineResult(changed: true, events: [_started(entry)]);
   }
 
+  RoomEvent _started(QueueEntry e) => RoomEvent(
+        kind: 'started',
+        title: '${e.member.firstName} is meeting ${_with()}',
+        subtitle: '${e.minutes} min requested',
+        actorId: _state.host.id,
+        targetId: e.member.id,
+      );
+
+  /// Ends the meeting in progress. Whoever is first in line goes straight
+  /// in: the admin doesn't have to start each meeting by hand.
   EngineResult _finish(String actorId, bool isHost, QueueEntry? entry, DateTime now) {
     if (!isHost) return _err('Only the admin can mark a meeting complete.');
     if (entry == null) return _err('That spot no longer exists.');
     if (!entry.isActive) return _err('That meeting is not in progress.');
     final done = entry.copyWith(status: EntryStatus.done, endedAt: now);
+    final rest = _state.queue.where((e) => e.id != entry.id).toList();
+    final next = rest.where((e) => e.isWaiting).firstOrNull;
     _commit(() => _state = _state.copyWith(
-          queue: _state.queue.where((e) => e.id != entry.id).toList(),
+          queue: next == null
+              ? rest
+              : [
+                  next.copyWith(status: EntryStatus.active, startedAt: now),
+                  ...rest.where((e) => e.id != next.id),
+                ],
           history: _pushHistory(done),
         ));
     return EngineResult(changed: true, events: [
@@ -230,6 +238,7 @@ class RoomEngine {
         actorId: actorId,
         targetId: entry.member.id,
       ),
+      if (next != null) _started(next),
     ]);
   }
 
@@ -556,29 +565,6 @@ class RoomEngine {
 
   // ---------------------------------------------------------------------------
   // Admin
-
-  EngineResult _setNext(String actorId, bool isHost, Map<String, dynamic> msg) {
-    if (!isHost) return _err('Only the admin can plan the next meeting.');
-    final id = msg['id'] as String?;
-    final i = _state.history.indexWhere((e) => e.id == id);
-    if (i < 0) return _err('That meeting is no longer in this room.');
-    final entry = _state.history[i];
-    var text = (msg['text'] as String?)?.trim() ?? '';
-    if (text.length > 60) text = text.substring(0, 60);
-    if (text == entry.next) return EngineResult.none;
-    final history = [..._state.history]..[i] = entry.copyWith(next: text);
-    _commit(() => _state = _state.copyWith(history: history));
-    return EngineResult(changed: true, events: [
-      if (text.isNotEmpty)
-        RoomEvent(
-          kind: 'next',
-          title: 'Next meeting with ${_with()}',
-          subtitle: text,
-          actorId: actorId,
-          targetId: entry.member.id,
-        ),
-    ]);
-  }
 
   EngineResult _setWindow(String actorId, bool isHost, Map<String, dynamic> msg, DateTime now) {
     if (!isHost) return _err('Only the admin can change availability.');

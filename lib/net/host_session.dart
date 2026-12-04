@@ -397,8 +397,8 @@ class HostSession extends RoomSession {
     unawaited(ws.close());
   }
 
-  /// Copies finished meetings (and later edits, like a planned next meeting)
-  /// into the admin's long-term history.
+  /// Copies finished meetings (and later edits, like a guest's name) into
+  /// the admin's long-term history.
   void _syncLog() {
     final log = _log;
     if (log == null) return;
@@ -406,7 +406,7 @@ class HostSession extends RoomSession {
     for (final e in st.history) {
       if (!e.isDone || e.startedAt == null || e.endedAt == null) continue;
       final prev = _logged[e.id];
-      if (prev != null && prev.next == e.next && prev.note == e.note && prev.member.name == e.member.name) continue;
+      if (prev != null && prev.note == e.note && prev.member.name == e.member.name) continue;
       _logged[e.id] = e;
       log.upsert(MeetingRecord.fromEntry(e, st));
     }

@@ -139,15 +139,11 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 2500));
     await capture(t, 'guest_07_ana_in_meeting');
 
-    // The admin completes Ana's meeting: it flies into "Completed" here too.
+    // The admin completes Ana's meeting: it flies into "Completed" here too,
+    // and the guest, next in line, is called in straight away.
     admin.send('finish', {'id': admin.state.active!.id});
     await pumpFor(t, const Duration(milliseconds: 420));
     await capture(t, 'guest_08_flying');
-    await pumpFor(t, const Duration(milliseconds: 1600));
-    await capture(t, 'guest_09_youre_next');
-
-    // The admin calls the guest in.
-    admin.send('start', {'id': admin.state.entryOf(me)!.id});
     await pumpUntilFound(t, find.text('You’re up!'), timeout: const Duration(seconds: 10));
     await pumpFor(t, const Duration(milliseconds: 1600));
     await capture(t, 'guest_10_youre_up');
@@ -159,9 +155,7 @@ void main() {
     expect(find.textContaining('will mark it complete'), findsWidgets);
     admin.send('finish', {'id': admin.state.active!.id});
     await pumpFor(t, const Duration(milliseconds: 1500));
-    admin.send('set_next', {'id': admin.state.completed.first.id, 'text': 'Next week · w/c Mon 7 Dec'});
-    await pumpFor(t, const Duration(milliseconds: 1200));
-    await capture(t, 'guest_12_next_toast');
+    await capture(t, 'guest_12_meeting_done');
 
     // Meeting history is the admin's alone: in the room a guest gets no
     // history button, no meetings timeline, and nothing in the menu.

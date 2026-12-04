@@ -15,7 +15,6 @@ class QueueEntry {
     this.status = EntryStatus.waiting,
     this.startedAt,
     this.endedAt,
-    this.next = '',
   });
 
   final String id;
@@ -30,9 +29,6 @@ class QueueEntry {
   final DateTime? startedAt;
   final DateTime? endedAt;
 
-  /// Tentative next meeting the admin noted after this one, e.g.
-  /// "Tomorrow evening · Tue 1 Dec". Empty when none.
-  final String next;
 
   bool get isActive => status == EntryStatus.active;
   bool get isWaiting => status == EntryStatus.waiting;
@@ -49,7 +45,6 @@ class QueueEntry {
     EntryStatus? status,
     DateTime? startedAt,
     DateTime? endedAt,
-    String? next,
   }) =>
       QueueEntry(
         id: id,
@@ -60,7 +55,6 @@ class QueueEntry {
         createdAt: createdAt,
         startedAt: startedAt ?? this.startedAt,
         endedAt: endedAt ?? this.endedAt,
-        next: next ?? this.next,
       );
 
   Map<String, dynamic> toJson() => {
@@ -72,7 +66,6 @@ class QueueEntry {
         'c': createdAt.millisecondsSinceEpoch,
         if (startedAt != null) 'st': startedAt!.millisecondsSinceEpoch,
         if (endedAt != null) 'en': endedAt!.millisecondsSinceEpoch,
-        if (next.isNotEmpty) 'nx': next,
       };
 
   factory QueueEntry.fromJson(Map<String, dynamic> j) => QueueEntry(
@@ -84,7 +77,6 @@ class QueueEntry {
         createdAt: _dt(j['c'])!,
         startedAt: _dt(j['st']),
         endedAt: _dt(j['en']),
-        next: (j['nx'] as String?) ?? '',
       );
 }
 

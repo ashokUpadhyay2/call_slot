@@ -38,8 +38,13 @@ class _RoomScreenState extends State<RoomScreen> {
   int _celebrate = 0;
 
   /// Where the person in the meeting is drawn (flight source): the admin's
-  /// dock card, or the "in a meeting" row for guests.
-  final GlobalKey _activeKey = GlobalKey();
+  /// dock card, or the "in a meeting" row for guests. One key per meeting:
+  /// when one ends and the next starts straight away, both cards are on
+  /// screen for a moment while the dock fades from one to the other.
+  final Map<String, GlobalKey> _activeKeys = {};
+
+  GlobalKey _activeKey(String entryId) =>
+      _activeKeys.putIfAbsent(entryId, () => GlobalKey(debugLabel: 'meeting $entryId'));
 
   /// Where the newest completed row goes (flight target).
   final GlobalKey _completedAnchor = GlobalKey();
@@ -71,8 +76,8 @@ class _RoomScreenState extends State<RoomScreen> {
   // ---------------------------------------------------------------------------
   // "Move to completed" animation, on every device in the room.
 
-  Rect? _rectOf(GlobalKey key) {
-    final box = key.currentContext?.findRenderObject() as RenderBox?;
+  Rect? _rectOf(GlobalKey? key) {
+    final box = key?.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize || !box.attached) return null;
     return box.localToGlobal(Offset.zero) & box.size;
   }
@@ -86,8 +91,10 @@ class _RoomScreenState extends State<RoomScreen> {
     _lastActive = st.active;
     if (prev == null || st.active?.id == prev.id) return;
     final done = st.completed.where((e) => e.id == prev.id).firstOrNull;
-    final from = _swipedFrom ?? _rectOf(_activeKey);
+    final from = _swipedFrom ?? _rectOf(_activeKeys[prev.id]);
     _swipedFrom = null;
+    // Only the meeting in progress needs its key from now on.
+    _activeKeys.removeWhere((id, _) => id != st.active?.id);
     if (done == null || from == null || !mounted) return;
     setState(() => _landingId = done.id);
     WidgetsBinding.instance.addPostFrameCallback((_) => _fly(done, from));
@@ -218,25 +225,12 @@ class _RoomScreenState extends State<RoomScreen> {
     }
   }
 
-  /// The admin swiped the meeting card away.
+  /// The admin swiped the meeting card away. The next person in line, if
+  /// any, is called in straight away (see [RoomEngine]).
   void _complete(QueueEntry e, Rect rect) {
     _swipedFrom = rect;
     s.send('finish', {'id': e.id});
     setState(() => _celebrate++);
-    // Once it has landed in "Completed", offer to pencil in the next one.
-    Future.delayed(_flightDuration + const Duration(milliseconds: 350), () => _planNext(e.id, prompt: true));
-  }
-
-  Future<void> _planNext(String entryId, {bool prompt = false}) async {
-    if (!mounted || !s.isHost) return;
-    final e = s.state?.completed.where((x) => x.id == entryId).firstOrNull;
-    if (e == null || (prompt && e.next.isNotEmpty)) return;
-    final text = await showGlassSheet<String>(
-      context,
-      builder: (_) => NextMeetingSheet(name: e.member.firstName, initial: e.next),
-    );
-    if (text == null || !mounted) return;
-    s.send('set_next', {'id': e.id, 'text': text});
   }
 
   void _people() => showGlassSheet(context, builder: (_) => PeopleSheet(session: s));
@@ -372,7 +366,7 @@ class _RoomScreenState extends State<RoomScreen> {
           : Padding(
               key: ValueKey(a.id),
               padding: const EdgeInsets.only(bottom: 16),
-              child: NowMeetingRow(st: st, session: s, entry: a, tileKey: _activeKey),
+              child: NowMeetingRow(st: st, session: s, entry: a, tileKey: _activeKey(a.id)),
             ).animate().fadeIn(duration: 400.ms).moveY(begin: -8, end: 0),
     );
   }
@@ -385,7 +379,7 @@ class _RoomScreenState extends State<RoomScreen> {
         onInvite: _invite,
         onComplete: _complete,
         onAskForSlot: _askForSlot,
-        activeKey: s.isHost ? _activeKey : null,
+        activeKeyFor: s.isHost ? _activeKey : null,
         inline: inline,
       );
 
@@ -396,7 +390,6 @@ class _RoomScreenState extends State<RoomScreen> {
       session: s,
       anchorKey: _completedAnchor,
       landingId: _landingId,
-      onTapEntry: s.isHost ? (e) => _planNext(e.id) : null,
       collapsed: app.completedCollapsed,
       onToggle: app.toggleCompletedCollapsed,
     );

@@ -16,7 +16,6 @@ class MeetingRecord {
     required this.endedAt,
     this.agenda = '',
     this.note = '',
-    this.next = '',
   });
 
   /// Same id as the [QueueEntry] it came from.
@@ -34,9 +33,6 @@ class MeetingRecord {
   final DateTime startedAt;
   final DateTime endedAt;
   final String note;
-
-  /// Tentative next meeting, e.g. "Next week · Mon 7 Dec".
-  final String next;
 
   Duration get actual => endedAt.difference(startedAt);
 
@@ -56,10 +52,9 @@ class MeetingRecord {
         startedAt: e.startedAt!.subtract(clockOffset),
         endedAt: e.endedAt!.subtract(clockOffset),
         note: e.note,
-        next: e.next,
       );
 
-  MeetingRecord copyWith({String? next, String? note}) => MeetingRecord(
+  MeetingRecord copyWith({String? note}) => MeetingRecord(
         id: id,
         guestId: guestId,
         guestName: guestName,
@@ -70,7 +65,6 @@ class MeetingRecord {
         startedAt: startedAt,
         endedAt: endedAt,
         note: note ?? this.note,
-        next: next ?? this.next,
       );
 
   Map<String, dynamic> toJson() => {
@@ -84,7 +78,6 @@ class MeetingRecord {
         'st': startedAt.millisecondsSinceEpoch,
         'en': endedAt.millisecondsSinceEpoch,
         if (note.isNotEmpty) 'note': note,
-        if (next.isNotEmpty) 'nx': next,
       };
 
   factory MeetingRecord.fromJson(Map<String, dynamic> j) => MeetingRecord(
@@ -98,6 +91,5 @@ class MeetingRecord {
         startedAt: _dt(j['st']),
         endedAt: _dt(j['en']),
         note: (j['note'] as String?) ?? '',
-        next: (j['nx'] as String?) ?? '',
       );
 }

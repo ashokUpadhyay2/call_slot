@@ -171,8 +171,6 @@ void main() {
             act('move', {'id': e.id, 'delta': r.nextInt(7) - 3});
           } else if (roll < 84 && st.waiting.isNotEmpty) {
             act('leave', {'id': st.waiting[r.nextInt(st.waiting.length)].id});
-          } else if (roll < 90 && st.completed.isNotEmpty) {
-            act('set_next', {'id': st.completed[r.nextInt(st.completed.length)].id, 'text': 'Next week · w/c Mon'});
           } else if (roll < 92) {
             act('set_window', {
               'from': st.availableFrom.millisecondsSinceEpoch,
@@ -339,7 +337,6 @@ final queue:        ${h.state.queue.length} (${h.state.active != null ? '1 in me
           'swap id as object': '{"t":"swap_respond","id":{"a":1},"accept":true}',
           'accept as text': '{"t":"swap_respond","id":"zz","accept":"yes"}',
           'set_window as guest': '{"t":"set_window","from":"soon","minutes":60}',
-          'set_next text as number': '{"t":"set_next","id":"x","text":5}',
           'start as guest': '{"t":"start","id":"$myEntry"}',
           'hello v as text': '{"t":"hello","v":"3","member":{"id":"m2","name":"Two"}}',
           'hello member id as number': '{"t":"hello","v":$kProtocolVersion,"member":{"id":5,"name":"x"}}',
@@ -442,18 +439,18 @@ final queue:        ${h.state.queue.length} (${h.state.active != null ? '1 in me
           b.send('join', {'minutes': 5, 'note': 'Load $n'});
         }
         await until(() => h.state.waiting.length == n, timeout: const Duration(seconds: 60), what: '$n in line');
-        // 20 meetings: each start and finish goes out to everyone.
+        // 20 meetings: the first started by hand, then each finish (which
+        // calls in the next person) goes out to everyone.
         final fanout = <int>[];
         for (var i = 0; i < 20; i++) {
-          for (final t in ['start', 'finish']) {
-            final id = t == 'start' ? h.state.upNext!.id : h.state.active!.id;
-            final s0 = DateTime.now();
-            h.send(t, {'id': id});
-            final rev = h.state.revision;
-            await until(() => bots.every((b) => (b.s!.state?.revision ?? 0) >= rev),
-                timeout: const Duration(seconds: 30), what: 'fan-out');
-            fanout.add(DateTime.now().difference(s0).inMilliseconds);
-          }
+          final t = h.state.active == null ? 'start' : 'finish';
+          final id = t == 'start' ? h.state.upNext!.id : h.state.active!.id;
+          final s0 = DateTime.now();
+          h.send(t, {'id': id});
+          final rev = h.state.revision;
+          await until(() => bots.every((b) => (b.s!.state?.revision ?? 0) >= rev),
+              timeout: const Duration(seconds: 30), what: 'fan-out');
+          fanout.add(DateTime.now().difference(s0).inMilliseconds);
         }
         final kb = utf8.encode(jsonEncode(h.state.toJson())).length / 1024;
         rows.add('${'$n'.padLeft(4)} guests | connect ${'$connectMs'.padLeft(5)} ms | '

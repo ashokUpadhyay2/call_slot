@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final now = DateTime(2026, 12, 2, 15, 0);
-  MeetingRecord rec(String id, DateTime start, int tookMin, {int asked = 15, String name = 'Ana', String next = '', String note = '', String agenda = ''}) =>
+  MeetingRecord rec(String id, DateTime start, int tookMin, {int asked = 15, String name = 'Ana', String note = '', String agenda = ''}) =>
       MeetingRecord(
         id: id,
         guestId: 'g-$id',
@@ -14,7 +14,6 @@ void main() {
         minutes: asked,
         startedAt: start,
         endedAt: start.add(Duration(minutes: tookMin)),
-        next: next,
         note: note,
         agenda: agenda,
       );
@@ -35,28 +34,28 @@ void main() {
     expect(custom.active, 1);
   });
 
-  test('length and planned-next filters', () {
+  test('length filters', () {
     final over = rec('o', now, 20, asked: 15);
-    final early = rec('e', now, 10, asked: 15, next: 'Next week');
+    final early = rec('e', now, 10, asked: 15);
     const ranOver = HistoryFilter(length: HistoryLength.over);
     expect(ranOver.matches(over, now, now), isTrue);
     expect(ranOver.matches(early, now, now), isFalse);
-    const planned = HistoryFilter(plannedOnly: true, length: HistoryLength.early);
-    expect(planned.matches(early, now, now), isTrue);
-    expect(planned.active, 2);
+    const shortOnes = HistoryFilter(period: HistoryPeriod.today, length: HistoryLength.early);
+    expect(shortOnes.matches(early, now, now), isTrue);
+    expect(shortOnes.active, 2);
     expect(const HistoryFilter(oldestFirst: true).active, 0);
   });
 
   test('CSV quotes what needs it and defuses formulas', () {
     final csv = meetingsCsv([
       rec('1', DateTime(2026, 12, 1, 9, 5), 17, name: '=HYPERLINK("x")', note: 'Promo, "big" one'),
-      rec('2', DateTime(2026, 12, 1, 10, 0), 12, name: 'Ben', next: 'Tomorrow evening · Wed 2 Dec', agenda: 'Technical Discussions'),
+      rec('2', DateTime(2026, 12, 1, 10, 0), 12, name: 'Ben', agenda: 'Technical Discussions'),
     ]);
     expect(csv.startsWith('﻿'), isTrue);
     final lines = csv.substring(1).split('\r\n');
-    expect(lines.first, 'Date,Start,End,Duration (min),Asked for (min),Over (+) / under (-) (min),Guest,Meeting with,Room,Agenda,Topic,Next meeting');
-    expect(lines[1], '2026-12-01,09:05,09:22,17.0,15,2.0,"\'=HYPERLINK(""x"")",Priya,1:1s,,"Promo, ""big"" one",');
-    expect(lines[2], '2026-12-01,10:00,10:12,12.0,15,-3.0,Ben,Priya,1:1s,Technical Discussions,,Tomorrow evening · Wed 2 Dec');
+    expect(lines.first, 'Date,Start,End,Duration (min),Asked for (min),Over (+) / under (-) (min),Guest,Meeting with,Room,Agenda,Topic');
+    expect(lines[1], '2026-12-01,09:05,09:22,17.0,15,2.0,"\'=HYPERLINK(""x"")",Priya,1:1s,,"Promo, ""big"" one"');
+    expect(lines[2], '2026-12-01,10:00,10:12,12.0,15,-3.0,Ben,Priya,1:1s,Technical Discussions,');
     expect(lines.last, ''); // ends with a line break
   });
 }

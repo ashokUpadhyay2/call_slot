@@ -14,7 +14,6 @@ import '../../models/meeting_record.dart';
 import '../../models/member.dart';
 import '../../net/room_session.dart';
 import '../../theme/app_theme.dart';
-import '../sheets/sheets.dart';
 import '../widgets/avatar.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
@@ -67,16 +66,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   DateTime _localTime(DateTime t) => widget.session?.toLocal(t) ?? t;
-
-  Future<void> _planNext(MeetingRecord r) async {
-    final app = AppScope.read(context);
-    final text = await showGlassSheet<String>(
-      context,
-      builder: (_) => NextMeetingSheet(name: r.guestName.split(' ').first, initial: r.next),
-    );
-    if (text == null || !mounted) return;
-    app.setNextMeeting(r, text);
-  }
 
   /// Opens the filter sheet; [preview] counts what a filter would show.
   Future<void> _openFilters(int Function(HistoryFilter f) preview) async {
@@ -356,7 +345,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     showPerson: _person == null,
                     showRoom: _room == null && rooms.length > 1,
                     localTime: _localTime,
-                    onPlanNext: app.isAdmin ? _planNext : null,
                   ),
                 ).animate(delay: (40 * i.clamp(0, 10)).ms).fadeIn(duration: 350.ms).moveY(begin: 14, end: 0),
               ),
@@ -437,9 +425,8 @@ class _ActiveFilters extends StatelessWidget {
       runSpacing: 8,
       children: [
         if (f.period != HistoryPeriod.all)
-          chip(period(), HistoryFilter(length: f.length, plannedOnly: f.plannedOnly, oldestFirst: f.oldestFirst)),
+          chip(period(), HistoryFilter(length: f.length, oldestFirst: f.oldestFirst)),
         if (f.length != HistoryLength.any) chip(f.length.label, f.copyWith(length: HistoryLength.any)),
-        if (f.plannedOnly) chip('Next meeting planned', f.copyWith(plannedOnly: false)),
         if (f.oldestFirst) chip('Oldest first', f.copyWith(oldestFirst: false)),
       ],
     );
@@ -479,7 +466,7 @@ class _RemovableChip extends StatelessWidget {
       );
 }
 
-/// Period, length, planned follow-ups and order, with a live count of what
+/// Period, length and order, with a live count of what
 /// would be shown.
 class _FilterSheet extends StatefulWidget {
   const _FilterSheet({required this.initial, required this.preview});
@@ -557,12 +544,6 @@ class _FilterSheetState extends State<_FilterSheet> {
           children: [
             for (final l in HistoryLength.values)
               ChipButton(label: l.label, selected: _f.length == l, onTap: () => _set(_f.copyWith(length: l))),
-            ChipButton(
-              label: 'Next meeting planned',
-              icon: CupertinoIcons.calendar_badge_plus,
-              selected: _f.plannedOnly,
-              onTap: () => _set(_f.copyWith(plannedOnly: !_f.plannedOnly)),
-            ),
           ],
         ),
         const SizedBox(height: 18),
@@ -773,7 +754,6 @@ class _PersonSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final latest = meetings.first;
     final total = meetings.fold<Duration>(Duration.zero, (sum, m) => sum + m.actual);
-    final upcoming = meetings.where((m) => m.next.isNotEmpty).firstOrNull;
     return Glass(
       radius: 26,
       highlight: person.isMe,
@@ -811,39 +791,10 @@ class _PersonSummary extends StatelessWidget {
               GlassIconButton(icon: CupertinoIcons.xmark, size: 36, onTap: onClear),
             ],
           ),
-          if (upcoming != null) ...[
-            const SizedBox(height: 10),
-            _NextChip(text: upcoming.next),
-          ],
         ],
       ),
     ).animate().fadeIn(duration: 300.ms).moveY(begin: -6, end: 0);
   }
-}
-
-class _NextChip extends StatelessWidget {
-  const _NextChip({required this.text});
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Palette.mint.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Palette.sage.withValues(alpha: 0.45)),
-        ),
-        child: Row(
-          children: [
-            Icon(CupertinoIcons.calendar_badge_plus, size: 15, color: Palette.mint),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text('Next meeting: $text',
-                  maxLines: 2, overflow: TextOverflow.ellipsis, style: T.callout.copyWith(fontWeight: FontWeight.w600)),
-            ),
-          ],
-        ),
-      );
 }
 
 /// One day of the timeline.
@@ -856,7 +807,6 @@ class _DayCard extends StatelessWidget {
     required this.showPerson,
     required this.showRoom,
     required this.localTime,
-    this.onPlanNext,
   });
 
   final DateTime day;
@@ -866,7 +816,6 @@ class _DayCard extends StatelessWidget {
   final bool showPerson;
   final bool showRoom;
   final DateTime Function(DateTime) localTime;
-  final void Function(MeetingRecord)? onPlanNext;
 
   @override
   Widget build(BuildContext context) {
@@ -905,7 +854,6 @@ class _DayCard extends StatelessWidget {
                     showPerson: showPerson,
                     showRoom: showRoom,
                     localTime: localTime,
-                    onPlanNext: onPlanNext,
                   ),
                 ],
               ],
@@ -925,7 +873,6 @@ class _TimelineRow extends StatelessWidget {
     required this.showPerson,
     required this.showRoom,
     required this.localTime,
-    this.onPlanNext,
   });
 
   final MeetingRecord record;
@@ -938,7 +885,6 @@ class _TimelineRow extends StatelessWidget {
   final bool showPerson;
   final bool showRoom;
   final DateTime Function(DateTime) localTime;
-  final void Function(MeetingRecord)? onPlanNext;
 
   @override
   Widget build(BuildContext context) {
@@ -951,88 +897,60 @@ class _TimelineRow extends StatelessWidget {
       if (showRoom || own) r.roomName,
       r.agenda,
     ].where((x) => x.isNotEmpty).join(' · ');
-    return Pressable(
-      onTap: onPlanNext == null ? null : () => onPlanNext!(r),
-      pressedScale: 0.98,
-      haptic: onPlanNext != null,
-      dimWhenDisabled: false,
-      child: Container(
-        color: const Color(0x00000000),
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 78,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(fmtTime(start, use24h: use24h), style: T.callout.copyWith(fontFeatures: T.tabular)),
-                  const SizedBox(height: 2),
-                  Text(
-                    fmtElapsed(r.actual),
-                    style: T.caption.copyWith(fontSize: 12, color: Palette.spent, fontFeatures: T.tabular),
-                  ),
-                ],
-              ),
-            ),
-            if (showPerson) ...[
-              Avatar(
-                member: Member(id: own || r.guestId.isEmpty ? who : r.guestId, name: who),
-                size: 34,
-                ring: isMe,
-              ),
-              const SizedBox(width: 10),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showPerson)
-                    Row(
-                      children: [
-                        Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline)),
-                        if (isMe) ...[const SizedBox(width: 6), const Tag('YOU', filled: true)],
-                      ],
-                    )
-                  else
-                    Text('Asked for ${fmtMinutes(r.minutes)}', style: T.callout),
-                  if (r.note.isNotEmpty)
-                    Text('“${r.note}”', maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption),
-                  if (meta.isNotEmpty)
-                    Text(
-                      meta,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: T.caption.copyWith(fontSize: 12, color: Palette.sage.withValues(alpha: 0.8)),
-                    ),
-                  if (r.next.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Icon(CupertinoIcons.calendar, size: 12, color: Palette.mint),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text('Next: ${r.next}',
-                              maxLines: 2, style: T.caption.copyWith(color: Palette.mint, fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (onPlanNext != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 6, top: 2),
-                child: Icon(
-                  r.next.isEmpty ? CupertinoIcons.calendar_badge_plus : CupertinoIcons.pencil,
-                  size: 17,
-                  color: Palette.sage,
+    return Container(
+      color: const Color(0x00000000),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 78,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(fmtTime(start, use24h: use24h), style: T.callout.copyWith(fontFeatures: T.tabular)),
+                const SizedBox(height: 2),
+                Text(
+                  fmtElapsed(r.actual),
+                  style: T.caption.copyWith(fontSize: 12, color: Palette.spent, fontFeatures: T.tabular),
                 ),
-              ),
+              ],
+            ),
+          ),
+          if (showPerson) ...[
+            Avatar(
+              member: Member(id: own || r.guestId.isEmpty ? who : r.guestId, name: who),
+              size: 34,
+              ring: isMe,
+            ),
+            const SizedBox(width: 10),
           ],
-        ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (showPerson)
+                  Row(
+                    children: [
+                      Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline)),
+                      if (isMe) ...[const SizedBox(width: 6), const Tag('YOU', filled: true)],
+                    ],
+                  )
+                else
+                  Text('Asked for ${fmtMinutes(r.minutes)}', style: T.callout),
+                if (r.note.isNotEmpty)
+                  Text('“${r.note}”', maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption),
+                if (meta.isNotEmpty)
+                  Text(
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T.caption.copyWith(fontSize: 12, color: Palette.sage.withValues(alpha: 0.8)),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
