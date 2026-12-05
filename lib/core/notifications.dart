@@ -44,7 +44,7 @@ enum Alert {
 
 /// System notifications for room events, for admin and guests alike.
 ///
-/// Call Slot has no server, so these come from the app itself: they appear
+/// These come from the app itself, not a server: they appear
 /// while it is in the background but still running (on iOS, only until the
 /// system suspends it). For the time after that, a guest waiting in line gets
 /// one notification scheduled ahead, at about when their turn is due.

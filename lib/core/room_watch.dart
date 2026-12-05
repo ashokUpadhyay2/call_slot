@@ -22,7 +22,9 @@ enum WatchBlocker {
 }
 
 /// Tells people when an admin opens a room nearby, even with Call Slot in the
-/// background or swiped away. Android only, over Bluetooth.
+/// background or swiped away. Android only, over Bluetooth. (Rooms opening on
+/// the same Wi-Fi come by push instead, see push.dart, and end up in the same
+/// place: RoomWatch.onRoomPushed, one alert per room either way.)
 ///
 /// The admin's phone adds a short tag to the room's Bluetooth advertisement
 /// ([advertisement]): who the admin is and which room it is, as hashes (an

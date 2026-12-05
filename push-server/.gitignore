@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+# Firebase service account keys: secrets, kept in Cloudflare only.
+*.json
+!package.json
+!package-lock.json

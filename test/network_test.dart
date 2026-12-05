@@ -410,4 +410,93 @@ void main() {
       await h.close();
     }
   });
+
+  group('room-alert topics shared on the same Wi-Fi', () {
+    String t(String c) => 'wifi-${c * 22}';
+
+    test('a Wi-Fi is the /24 networks of its addresses; two are the same if they share one', () {
+      expect(lanKey(['10.11.6.97', '192.168.43.1', '10.11.6.4', 'bogus']), '10.11.6,192.168.43');
+      expect(lanKey(const []), isNull);
+      expect(sameLan('10.11.6', '10.11.6,192.168.43'), isTrue);
+      expect(sameLan('10.11.6', '10.11.7'), isFalse);
+      expect(sameLan(null, '10.11.6'), isFalse);
+    });
+
+    test('only what looks like topics is taken from another phone', () {
+      final w = wifiTopicsFrom({
+        'lan': '10.11.6',
+        'topics': [t('a'), 'news', t('a'), 7, '${t('b')}x', t('b'), t('c'), t('d'), t('e'), t('f')],
+      })!;
+      expect(w.lan, '10.11.6');
+      expect(w.topics, [t('a'), t('b'), t('c'), t('d'), t('e')]);
+      expect(wifiTopicsFrom({'lan': '10.11.6', 'topics': ['news']}), isNull);
+      expect(wifiTopicsFrom({'lan': 'anywhere', 'topics': [t('a')]}), isNull);
+      expect(wifiTopicsFrom({'lan': '10.11.6'}), isNull);
+      expect(wifiTopicsFrom('10.11.6'), isNull);
+      final json = wifiTopicsJson((lan: '10.11.6', topics: [t('a')]));
+      expect(wifiTopicsFrom(jsonDecode(jsonEncode(json)))?.topics, [t('a')]);
+    });
+
+    test("the admin's phone hands its topics to guests, and takes theirs, over the Wi-Fi", () async {
+      final ips = await lanIPv4Addresses();
+      if (ips.isEmpty) {
+        markTestSkipped('No Wi-Fi on this machine');
+        return;
+      }
+      final lan = lanKey(ips)!;
+      final heard = <WifiTopics>[];
+      final h = await HostSession.create(
+        self: host,
+        name: 'Standup',
+        advertise: false,
+        wifiTopics: () => (lan: lan, topics: [t('a')]),
+        onWifiTopics: heard.add,
+      );
+      final c = ClientSession(
+        self: ana,
+        candidates: [wsUri(ips.first, h.port)],
+        displayName: 'Standup',
+        displayEmoji: '🚀',
+        wifiTopics: () => (lan: lan, topics: [t('b')]),
+      );
+      final home = ClientSession(
+        self: ben,
+        candidates: [wsUri(ips.first, h.port)],
+        displayName: 'Standup',
+        displayEmoji: '🚀',
+        // What Ben's phone saw on his home Wi-Fi isn't passed on.
+        wifiTopics: () => (lan: '192.0.2', topics: [t('c')]),
+      );
+      WebSocket? liar;
+      try {
+        final info = await fetchRoomInfo(infoUri(ips.first, h.port));
+        final shared = wifiTopicsFrom(info?['wifi']);
+        expect(shared?.lan, lan);
+        expect(shared?.topics, [t('a')]);
+
+        unawaited(c.connect());
+        unawaited(home.connect());
+        await until(() => c.status == LinkStatus.live && home.status == LinkStatus.live);
+        await until(() => heard.isNotEmpty);
+        expect(heard.map((w) => '${w.lan} ${w.topics}'), ['$lan ${[t('b')]}']);
+
+        // A guest claiming another Wi-Fi's topics: the admin's phone checks.
+        liar = await WebSocket.connect(wsUri(ips.first, h.port).toString());
+        final replies = liar.cast<String>().asBroadcastStream();
+        liar.add(jsonEncode({
+          't': 'hello',
+          'v': kProtocolVersion,
+          'member': const Member(id: 'eve', name: 'Eve').toJson(),
+          'wifi': {'lan': '192.0.2', 'topics': [t('d')]},
+        }));
+        await replies.firstWhere((m) => (jsonDecode(m) as Map)['t'] == 'state');
+        expect(heard, hasLength(1));
+      } finally {
+        await liar?.close();
+        await c.close();
+        await home.close();
+        await h.close();
+      }
+    });
+  });
 }

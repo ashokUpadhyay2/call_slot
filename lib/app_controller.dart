@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show Peripheral;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +13,7 @@ import 'core/ids.dart';
 import 'core/meeting_log.dart';
 import 'core/notifications.dart';
 import 'core/permission_gate.dart';
+import 'core/push.dart';
 import 'core/room_watch.dart';
 import 'core/sounds.dart';
 import 'models/meeting_record.dart';
@@ -22,6 +24,7 @@ import 'models/saved_room.dart';
 import 'net/client_session.dart';
 import 'net/discovery.dart';
 import 'net/host_session.dart';
+import 'net/net_utils.dart' show WifiTopics, lanIPv4Addresses, lanKey, sameLan;
 import 'net/room_session.dart';
 import 'theme/app_theme.dart';
 
@@ -77,11 +80,12 @@ class AppController extends ChangeNotifier {
   Stream<SwapRequest> get swapPrompts => _swapPrompts.stream;
   final Set<String> _promptedSwaps = {};
 
-  /// Another admin's room showed up nearby while the app is on screen. (With
-  /// the app in the background or closed, Android's alert covers it; see
-  /// [RoomWatch].) Once per room; not for muted admins.
-  Stream<({Member admin, DiscoveredRoom room})> get roomOpenedNearby => _roomOpenedNearby.stream;
-  final StreamController<({Member admin, DiscoveredRoom room})> _roomOpenedNearby = StreamController.broadcast();
+  /// Another admin opened a room nearby or on this Wi-Fi, seen while the app
+  /// is on screen. (With the app in the background or closed, Android's
+  /// alert covers it; see [RoomWatch] and [Push].) Once per room; not for
+  /// muted admins.
+  Stream<({Member admin, String roomName})> get roomOpenedNearby => _roomOpenedNearby.stream;
+  final StreamController<({Member admin, String roomName})> _roomOpenedNearby = StreamController.broadcast();
   final Set<String> _announcedRooms = {};
 
   /// Admins whose names the watch already knows (see [RoomWatch.learn]).
@@ -134,6 +138,209 @@ class AppController extends ChangeNotifier {
   final Notifier notifier = Notifier();
 
   Future<void> loadNotifications() => notifier.init();
+
+  /// Starts push notifications over the internet (see [Push]): room alerts
+  /// from admins on the same Wi-Fi.
+  Future<void> startPush() async {
+    await Push.start();
+    if (!Push.ready) return;
+    Push.roomOpened.listen(_onRoomPushed);
+    unawaited(_syncWifiAlerts());
+    // Notices a move to another Wi-Fi while the app is open, and the
+    // network's other internet addresses (cheap: it only asks the server
+    // when this phone's Wi-Fi changes, or every 10 minutes).
+    Timer.periodic(const Duration(minutes: 1), (_) {
+      if (_onScreen) unawaited(_syncWifiAlerts());
+    });
+  }
+
+  static const _kWifi = 'push_wifi_v1';
+
+  /// Topics kept for one Wi-Fi: a network with more than one internet line
+  /// reaches the server from each of them in turn.
+  static const _maxWifiTopics = 4;
+
+  String? _wifiCheckedOn;
+  DateTime? _wifiCheckedAt;
+  bool _syncingWifi = false;
+
+  /// Changes to the saved Wi-Fi, one at a time.
+  Future<void> _wifiChanges = Future.value();
+
+  Future<void> _changeWifi(Future<void> Function() change) {
+    final done = _wifiChanges.then((_) => change());
+    _wifiChanges = done.catchError((_) {});
+    return done;
+  }
+
+  /// The Wi-Fi this phone was last on ([Push.wifiTopic]): which one (its
+  /// addresses' networks, e.g. "10.11.6"), the topics seen on it, most
+  /// recent last, and whether this phone listens to them.
+  ({String lan, List<String> topics, bool listening})? get _savedWifi {
+    final raw = _prefs.getString(_kWifi);
+    if (raw == null) return null;
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      return (
+        lan: j['lan'] as String,
+        topics: [for (final t in j['topics'] as List) t as String],
+        listening: j['listening'] as bool,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the Wi-Fi's topics, listening to exactly those (when [listening])
+  /// and leaving the rest. False if a topic couldn't be listened to: nothing
+  /// is saved, so it's tried again next time.
+  Future<bool> _saveWifi(String lan, List<String> topics, {required bool listening}) async {
+    final old = _savedWifi;
+    final had = old != null && old.listening ? old.topics.toSet() : <String>{};
+    final want = listening ? topics.toSet() : <String>{};
+    for (final t in want.difference(had)) {
+      if (!await Push.listen(t)) return false;
+    }
+    for (final t in had.difference(want)) {
+      await Push.stopListening(t);
+    }
+    await _prefs.setString(_kWifi, jsonEncode({'lan': lan, 'topics': topics, 'listening': listening}));
+    return true;
+  }
+
+  /// This phone's Wi-Fi as it sees it: the /24 networks of its addresses
+  /// (e.g. "10.11.6"), only to tell when it moves to another one. Null off
+  /// Wi-Fi.
+  Future<String?> _currentLan() async => lanKey(await lanIPv4Addresses());
+
+  /// [topic] is how the Wi-Fi at [lan] reaches the server right now: kept
+  /// with the others seen there (the oldest dropped past [_maxWifiTopics]),
+  /// or starting afresh on a different Wi-Fi.
+  Future<void> _learnWifiTopic(String lan, String topic) => _changeWifi(() async {
+        final old = _savedWifi;
+        final same = old != null && old.lan == lan;
+        final all = [if (same) ...old.topics.where((t) => t != topic), topic];
+        await _keepWifiTopics(lan, all, old: same ? old.topics : const []);
+      });
+
+  /// [shared] are the topics another phone on this Wi-Fi has seen (see
+  /// [WifiTopics]). They only fill free places: what this phone saw itself
+  /// comes first.
+  Future<void> _learnSharedWifiTopics(WifiTopics shared) => _changeWifi(() async {
+        final lan = await _currentLan();
+        if (lan == null || !sameLan(lan, shared.lan)) return;
+        final old = _savedWifi;
+        final had = old != null && old.lan == lan ? old.topics : const <String>[];
+        final room = _maxWifiTopics - had.length;
+        final extra = shared.topics.where((t) => !had.contains(t)).take(room < 0 ? 0 : room).toList();
+        if (extra.isEmpty) return;
+        await _keepWifiTopics(lan, [...extra, ...had], old: had);
+      });
+
+  /// Whether [shared] has nothing this phone could still take in.
+  bool _knowsAll(WifiTopics shared) {
+    final saved = _savedWifi;
+    if (saved == null || !sameLan(saved.lan, shared.lan)) return false;
+    return saved.topics.length >= _maxWifiTopics || shared.topics.every(saved.topics.contains);
+  }
+
+  /// What this phone passes on to others on its Wi-Fi.
+  WifiTopics? get _wifiToShare {
+    final saved = _savedWifi;
+    return saved == null ? null : (lan: saved.lan, topics: saved.topics);
+  }
+
+  Future<void> _keepWifiTopics(String lan, List<String> all, {required List<String> old}) async {
+    final topics = all.length > _maxWifiTopics ? all.sublist(all.length - _maxWifiTopics) : all;
+    final saved = _savedWifi;
+    final listening = signedIn && roomAlertsOn;
+    if (saved != null && saved.lan == lan && saved.listening == listening && listEquals(saved.topics, topics)) {
+      return;
+    }
+    if (await _saveWifi(lan, topics, listening: listening) && topics.any((t) => !old.contains(t))) {
+      debugPrint('CallSlot: room alerts on this Wi-Fi now come through ${topics.length} address(es)');
+    }
+  }
+
+  /// Keeps this phone listening for rooms opening on the Wi-Fi it's on (see
+  /// [Push.wifiTopic]). On mobile data it keeps the last Wi-Fi's: that's
+  /// where the rooms are. Stops listening when room alerts are off or no one
+  /// is signed in.
+  Future<void> _syncWifiAlerts({bool force = false}) async {
+    if (!Push.ready || _syncingWifi) return;
+    _syncingWifi = true;
+    try {
+      final listening = signedIn && roomAlertsOn;
+      await _changeWifi(() async {
+        final saved = _savedWifi;
+        if (saved != null && saved.listening != listening) {
+          await _saveWifi(saved.lan, saved.topics, listening: listening);
+        }
+      });
+      if (!listening) {
+        _wifiCheckedAt = null;
+        return;
+      }
+      final lan = await _currentLan();
+      if (lan == null) return;
+      final checked = _wifiCheckedAt;
+      final fresh = checked != null && DateTime.now().difference(checked) < const Duration(minutes: 10);
+      if (!force && fresh && lan == _wifiCheckedOn) return;
+      final topic = await Push.wifiTopic();
+      if (topic == null) return;
+      await _learnWifiTopic(lan, topic);
+      _wifiCheckedOn = lan;
+      _wifiCheckedAt = DateTime.now();
+    } finally {
+      _syncingWifi = false;
+    }
+  }
+
+  /// A room opened on this Wi-Fi while the app is on screen: the same
+  /// heads-up as one found nearby, unless that already happened.
+  void _onRoomPushed(PushedRoom r) {
+    if (r.admin.id == _memberId || r.roomId == _session?.roomId) return;
+    _learn(r.admin);
+    if (!alertsFor(r.admin.id) || !_announcedRooms.add(r.roomId)) return;
+    unawaited(RoomWatch.markSeen(adminId: r.admin.id, roomId: r.roomId));
+    _roomOpenedNearby.add((admin: r.admin, roomName: r.roomName));
+  }
+
+  /// The hosted room and the Wi-Fi it was last announced on, "room@lan".
+  String? _announcedOn;
+
+  /// The admin's room is open on a Wi-Fi it hasn't been announced on yet:
+  /// just opened, or the phone joined a Wi-Fi (or moved to another) later.
+  /// Hosting over Bluetooth only, people nearby hear about it that way.
+  void _announceOnThisWifi(HostSession s) {
+    final lan = s.lan;
+    if (!Push.ready || lan == null || _announcedOn == '${s.roomId}@$lan') return;
+    _announcedOn = '${s.roomId}@$lan';
+    unawaited(_announceRoom(s, lan));
+  }
+
+  /// Tells phones on the Wi-Fi at [lan] that [s] opened (see
+  /// [Push.announceRoom]), through every internet address this phone has
+  /// seen the Wi-Fi use. Tries again for a few minutes if there's no
+  /// internet yet, as long as the room is still open on that Wi-Fi.
+  Future<void> _announceRoom(HostSession s, String lan) async {
+    for (final wait in const [Duration.zero, Duration(seconds: 20), Duration(minutes: 1), Duration(minutes: 3)]) {
+      await Future<void>.delayed(wait);
+      if (!identical(_session, s) || s.lan != lan) return;
+      final st = s.state;
+      final saved = _savedWifi;
+      final topic = await Push.announceRoom(
+        admin: st.host,
+        roomId: st.id,
+        roomName: st.name,
+        topics: saved != null && sameLan(saved.lan, lan) ? saved.topics : const [],
+      );
+      if (topic != null) {
+        await _learnWifiTopic(lan, topic);
+        return;
+      }
+    }
+  }
 
   Future<void> loadSounds() async {
     sounds.enabled = soundsOn;
@@ -255,6 +462,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     // Set up (or renamed): room alerts can run.
     _syncWatch();
+    unawaited(_syncWifiAlerts(force: true));
   }
 
   Future<void> continueAsGuest(String name) async {
@@ -293,6 +501,7 @@ class AppController extends ChangeNotifier {
     await _prefs.remove(_kRole);
     notifyListeners();
     _syncWatch();
+    unawaited(_syncWifiAlerts());
   }
 
   Future<void> _setRole(UserRole r) async {
@@ -324,6 +533,8 @@ class AppController extends ChangeNotifier {
       restore: restore,
       log: meetingLog,
       onPersist: _persistHosted,
+      wifiTopics: () => _wifiToShare,
+      onWifiTopics: _onSharedWifiTopics,
     );
     _resumableRoom = null;
     if (restore == null && name.trim().isNotEmpty) {
@@ -373,6 +584,7 @@ class AppController extends ChangeNotifier {
     await _prefs.setBool(_kRoomAlerts, on);
     notifyListeners();
     _syncWatch();
+    unawaited(_syncWifiAlerts(force: true));
   }
 
   /// Stops (or restores) alerts for when [admin] opens a room nearby.
@@ -430,6 +642,7 @@ class AppController extends ChangeNotifier {
       displayEmoji: emoji,
       roomId: roomId,
       bluetooth: bluetooth,
+      wifiTopics: () => _wifiToShare,
     );
     _attach(session);
     session.connect();
@@ -468,6 +681,7 @@ class AppController extends ChangeNotifier {
       discovery.setForeground(true);
       _onScreen = true;
       _onRoomsNearby();
+      unawaited(_syncWifiAlerts());
     } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
       discovery.setForeground(false);
       _onScreen = false;
@@ -514,10 +728,18 @@ class AppController extends ChangeNotifier {
       if (room.hostId.isEmpty || room.hostId == _memberId) continue;
       final admin = Member(id: room.hostId, name: room.hostName);
       _learn(admin);
+      final wifi = room.wifi;
+      if (wifi != null && room.onNetwork) _onSharedWifiTopics(wifi);
       if (!_onScreen || !alertsFor(admin.id) || room.id == current || !_announcedRooms.add(room.id)) continue;
       unawaited(RoomWatch.markSeen(adminId: admin.id, roomId: room.id));
-      _roomOpenedNearby.add((admin: admin, room: room));
+      _roomOpenedNearby.add((admin: admin, roomName: room.name));
     }
+  }
+
+  /// Room-alert topics from another phone on this Wi-Fi: an admin's room
+  /// this phone can see, or a guest in this phone's room.
+  void _onSharedWifiTopics(WifiTopics shared) {
+    if (Push.ready && !_knowsAll(shared)) unawaited(_learnSharedWifiTopics(shared));
   }
 
   Future<void> discardResumable() async {
@@ -593,6 +815,7 @@ class AppController extends ChangeNotifier {
     }
     final st = s?.state;
     if (s == null || st == null) return;
+    if (s is HostSession) _announceOnThisWifi(s);
     if (s is ClientSession) {
       _recordMine(s, st);
       // In the room already: no "they opened a room" alert for it later.

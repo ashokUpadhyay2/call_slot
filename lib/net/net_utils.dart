@@ -73,6 +73,47 @@ Future<List<String>> localIPv4Addresses() async =>
 Future<List<String>> lanIPv4Addresses() async =>
     {for (final s in await _scoredIPv4()) if (s.$1 >= 0) s.$2}.toList();
 
+/// A Wi-Fi as a phone on it sees it: the /24 networks of its addresses
+/// ([lanIPv4Addresses]), e.g. "10.11.6". Null with none.
+String? lanKey(Iterable<String> ips) {
+  final nets = {
+    for (final ip in ips)
+      if (ip.split('.').length == 4) ip.substring(0, ip.lastIndexOf('.')),
+  }.toList()
+    ..sort();
+  return nets.isEmpty ? null : nets.join(',');
+}
+
+/// Whether two [lanKey]s are the same Wi-Fi: they share a network.
+bool sameLan(String? a, String? b) {
+  if (a == null || b == null) return false;
+  final mine = a.split(',').toSet();
+  return b.split(',').any(mine.contains);
+}
+
+/// The room-alert topics a phone has seen on one Wi-Fi (see Push, in
+/// core/push.dart): which Wi-Fi ([lanKey]) and the topics, most recent last.
+/// Phones on the same Wi-Fi pass them to each other when they meet in a
+/// room, so a network that reaches the internet through several addresses
+/// is heard on all of them.
+typedef WifiTopics = ({String lan, List<String> topics});
+
+final RegExp _wifiTopic = RegExp(r'^wifi-[A-Za-z0-9_-]{22}$');
+final RegExp _lan = RegExp(r'^\d{1,3}\.\d{1,3}\.\d{1,3}(,\d{1,3}\.\d{1,3}\.\d{1,3})*$');
+
+/// [WifiTopics] as another phone sent them ([wifiTopicsJson]), keeping only
+/// what looks like topics (at most 5); null if there are none.
+WifiTopics? wifiTopicsFrom(Object? json) {
+  if (json is! Map) return null;
+  final lan = json['lan'];
+  final topics = json['topics'];
+  if (lan is! String || lan.length > 200 || !_lan.hasMatch(lan) || topics is! List) return null;
+  final valid = {for (final t in topics) if (t is String && _wifiTopic.hasMatch(t)) t}.take(5).toList();
+  return valid.isEmpty ? null : (lan: lan, topics: valid);
+}
+
+Map<String, Object> wifiTopicsJson(WifiTopics w) => {'lan': w.lan, 'topics': w.topics};
+
 /// Every host address in the /24 around each of [own] (x.y.z.1 – x.y.z.254).
 List<String> subnetHosts(Iterable<String> own) {
   final hosts = <String>{};

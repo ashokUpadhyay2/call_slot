@@ -1,0 +1,14 @@
+{
+  "name": "call-slot-push-server",
+  "description": "Room alerts for Call Slot phones on the same Wi-Fi: a Cloudflare Worker (see src/index.js)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "deploy": "wrangler deploy",
+    "logs": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

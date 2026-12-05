@@ -41,6 +41,10 @@ import org.json.JSONObject
  * so, and whenever the app comes back on screen. After each sighting the scan
  * rests for a minute: sitting near an open room would otherwise wake the app
  * every few seconds.
+ *
+ * Rooms opening on the same Wi-Fi arrive by push instead ([RoomPushService])
+ * and go through [onRoomPushed]: the same rules and the same "seen" list, so
+ * a room heard both ways is announced once.
  */
 object RoomWatch {
     private const val TAG = "CallSlot"
@@ -55,6 +59,8 @@ object RoomWatch {
 
     private const val MANUFACTURER_ID = 0xFFFF
     private const val VERSION: Byte = 1
+
+    /** Also where push notifications go (AndroidManifest.xml, default_notification_channel_id). */
     private const val CHANNEL_ID = "room_alerts"
     private const val NOTIFICATION_BASE = 48000
 
@@ -93,7 +99,23 @@ object RoomWatch {
             .putString(KEY_MUTED, JSONArray(muted).toString())
             .remove(KEY_PAUSED_UNTIL)
             .apply()
+        ensureChannel(ctx)
         sync(ctx, force = true)
+    }
+
+    /**
+     * The "Room alerts" channel, made ahead of time (on every launch) so
+     * push notifications that arrive with the app closed land in it and pop
+     * up, instead of in Firebase's quiet fallback channel.
+     */
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Room alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "When an admin opens a room"
+            }
+        )
     }
 
     /** The app saw this admin's name: alerts about their rooms can use it. */
@@ -272,6 +294,40 @@ object RoomWatch {
         pause(ctx)
     }
 
+    /**
+     * An admin opened a room on this phone's Wi-Fi (a push, see
+     * [RoomPushService]): alerted like a sighting over Bluetooth, under the
+     * same rules, and once per room whichever way it arrives first.
+     */
+    fun onRoomPushed(context: Context, adminId: String, adminName: String, roomId: String, roomName: String) {
+        val ctx = context.applicationContext
+        if (adminId.isEmpty() || roomId.isEmpty()) return
+        val prefs = prefs(ctx)
+        if (!prefs.getBoolean(KEY_ENABLED, false)) return
+        val admin = adminTag(adminId)
+        if (admin == prefs.getInt(KEY_SELF, -1) || admin in muted(ctx)) return
+        learn(ctx, admin, adminName)
+        val seen = seen(ctx)
+        val key = "$admin:${roomTag(roomId)}"
+        if (seen.containsKey(key)) return
+        seen[key] = System.currentTimeMillis()
+        saveSeen(ctx, seen)
+        if (!appVisible) notify(ctx, admin, adminName.ifBlank { known(ctx).optString(admin.toString()) }, roomName, onWifi = true)
+    }
+
+    /** The same tags as lib/core/room_watch.dart (32-bit FNV-1a of the UTF-8 bytes). */
+    private fun fnv1a(s: String): Long {
+        var h = 0x811c9dc5L
+        for (b in s.toByteArray(Charsets.UTF_8)) {
+            h = ((h xor (b.toLong() and 0xFF)) * 0x01000193L) and 0xFFFFFFFFL
+        }
+        return h
+    }
+
+    private fun adminTag(memberId: String): Int = (fnv1a(memberId) and 0xFFFFFF).toInt()
+
+    private fun roomTag(roomId: String): Int = (fnv1a(roomId) and 0xFFFF).toInt()
+
     /** Rests the scan for [PAUSE_MS] after a sighting, then resumes it. */
     private fun pause(ctx: Context) {
         stopScan(ctx)
@@ -286,17 +342,15 @@ object RoomWatch {
         }
     }
 
-    /** "Priya is available", or without a name for an admin this phone hasn't seen yet. */
-    private fun notify(ctx: Context, admin: Int, name: String) {
+    /**
+     * "Priya is available", or without a name for an admin this phone hasn't
+     * seen yet. [onWifi]: heard by push from the same Wi-Fi, rather than
+     * over Bluetooth nearby.
+     */
+    private fun notify(ctx: Context, admin: Int, name: String, roomName: String = "", onWifi: Boolean = false) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Rooms opening nearby", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "When an admin opens a room near you"
-                }
-            )
-        }
+        ensureChannel(ctx)
         val open = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
             PendingIntent.getActivity(ctx, admin, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
@@ -307,14 +361,16 @@ object RoomWatch {
             Notification.Builder(ctx).setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
         }
         val first = name.trim().split(Regex("\\s+")).firstOrNull()?.takeIf { it.isNotEmpty() }
+        val where = if (onWifi) "on your Wi-Fi" else "near you"
+        val room = roomName.trim()
         val notification = builder
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(if (first == null) "A room just opened near you" else "$first is available")
+            .setContentTitle(if (first == null) "A room just opened $where" else "$first is available")
             .setContentText(
-                if (first == null) {
-                    "Tap to see who’s available and join the queue."
-                } else {
-                    "They just opened a room near you. Tap to join the queue."
+                when {
+                    first == null -> "Tap to see who’s available and join the queue."
+                    room.isNotEmpty() -> "“$room” just opened $where. Tap to join the queue."
+                    else -> "They just opened a room $where. Tap to join the queue."
                 }
             )
             .setContentIntent(open)

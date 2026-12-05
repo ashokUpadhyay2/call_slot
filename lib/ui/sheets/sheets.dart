@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../../app.dart';
 import '../../app_controller.dart';
 import '../../core/format.dart';
+import '../../core/push.dart';
 import '../../core/room_engine.dart';
 import '../../core/room_watch.dart';
 import '../../models/member.dart';
@@ -980,9 +981,15 @@ class _RoomAlertsRowState extends State<_RoomAlertsRow> {
                       !widget.on
                           ? 'Off: no alert when someone opens a room'
                           : switch (snap.data) {
+                              // With push, rooms on the same Wi-Fi still reach this phone.
+                              WatchBlocker.bluetoothOff when Push.ready =>
+                                'Bluetooth is off: only rooms on your Wi-Fi can reach you',
+                              WatchBlocker.bluetoothDenied when Push.ready =>
+                                'Allow Bluetooth for Call Slot to hear about rooms nearby too',
                               WatchBlocker.bluetoothOff => 'Bluetooth is off, so alerts can’t reach you',
                               WatchBlocker.bluetoothDenied => 'Allow Bluetooth for Call Slot so alerts can reach you',
                               WatchBlocker.notificationsOff => 'Call Slot’s notifications are off',
+                              null when Push.ready => 'When someone opens a room on your Wi-Fi or near you, even with Call Slot closed',
                               null => 'When someone opens a room near you, even with Call Slot closed',
                             },
                       style: T.caption.copyWith(fontSize: 12),

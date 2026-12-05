@@ -13,11 +13,11 @@ import 'core/format.dart';
 import 'core/haptics.dart';
 import 'core/notifications.dart';
 import 'core/over_time.dart';
+import 'core/push.dart';
 import 'core/sounds.dart';
 import 'models/member.dart';
 import 'models/room_event.dart';
 import 'models/room_state.dart';
-import 'net/discovery.dart' show DiscoveredRoom;
 import 'net/room_session.dart';
 import 'theme/app_theme.dart';
 import 'ui/screens/home_screen.dart';
@@ -73,16 +73,34 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
       c.turnCalls.listen(_onTurn),
       c.swapPrompts.listen(_onSwapRequest),
       c.roomOpenedNearby.listen(_onRoomNearby),
+      Push.foreground.listen(_onPush),
     ];
   }
 
-  /// Another admin has a room nearby, seen with the app open.
-  void _onRoomNearby(({Member admin, DiscoveredRoom room}) e) {
+  /// A push notification sent from the Firebase console arrived with the app
+  /// on screen: Android leaves it to the app, so it shows as an island
+  /// instead of in the shade. (Room alerts come through [_onRoomNearby].)
+  void _onPush(PushMessage m) {
+    unawaited(HapticFeedback.mediumImpact());
+    Island.show(
+      rootOverlay,
+      title: m.title.isEmpty ? m.body : m.title,
+      subtitle: m.title.isEmpty ? null : m.body,
+      icon: CupertinoIcons.bell_fill,
+      hold: const Duration(milliseconds: 4000),
+    );
+  }
+
+  /// Another admin opened a room nearby or on this Wi-Fi, seen with the app
+  /// open.
+  void _onRoomNearby(({Member admin, String roomName}) e) {
     unawaited(HapticFeedback.mediumImpact());
     Island.show(
       rootOverlay,
       title: '${e.admin.firstName} is available',
-      subtitle: '“${e.room.name}” is open nearby. Tap it to join the queue.',
+      subtitle: e.roomName.isEmpty
+          ? 'Their room is open nearby. Tap it to join the queue.'
+          : '“${e.roomName}” is open nearby. Tap it to join the queue.',
       icon: CupertinoIcons.bell_fill,
       hold: const Duration(milliseconds: 4000),
     );

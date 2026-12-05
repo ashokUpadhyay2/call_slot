@@ -1,0 +1,18 @@
+# The Cloudflare Worker that sends Call Slot's room alerts (src/index.js).
+# Free plan, no card. From this folder:
+#
+#   npx wrangler login
+#   npx wrangler secret put CALLSLOT_PUSH_KEY             (PUSH_KEY in lib/core/push.dart)
+#   npx wrangler secret put TOPIC_SECRET                  (any long random string)
+#   npx wrangler secret put FCM_SERVICE_ACCOUNT < key.json (Firebase service account key)
+#   npx wrangler deploy
+#   npx wrangler tail                                     (live logs)
+name = "call-slot-alerts"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+FIREBASE_PROJECT = "callslot-e25d3"
+
+[observability]
+enabled = true

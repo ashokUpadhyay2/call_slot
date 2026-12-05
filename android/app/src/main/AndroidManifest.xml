@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -23,7 +24,7 @@
     <!-- Asking once to be left out of battery optimisation: some phones
          (OnePlus, Xiaomi, …) close background apps despite the service. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Restarts the watch for followed admins' rooms after the phone restarts. -->
+    <!-- Restarts the watch for rooms opening nearby after the phone restarts. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
         android:label="Call Slot"
@@ -61,7 +62,7 @@
             android:exported="false"
             android:stopWithTask="true"
             android:foregroundServiceType="connectedDevice" />
-        <!-- Alerts a guest when an admin they follow opens a room nearby, with
+        <!-- Alerts people when an admin (not one they muted) opens a room nearby, with
              the app closed: Android's Bluetooth scan results and the watch's
              alarms (RoomWatch.kt). -->
         <receiver
@@ -75,6 +76,31 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- Firebase's messaging service: the Flutter plugin's, swapped for one
+             that also turns room alerts from the same Wi-Fi into
+             notifications, with the app closed too (RoomPushService.kt). -->
+        <service
+            android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService"
+            tools:node="remove" />
+        <service
+            android:name=".RoomPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- Push notifications (lib/core/push.dart) that arrive with the app in
+             the background or closed go to the "Room alerts" channel, which
+             pops up. RoomWatch.ensureChannel makes it on every launch. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="room_alerts" />
+        <!-- Pushes are addressed to this install's Firebase Installation ID
+             (FirebaseMessaging.register / onRegistered) rather than the older
+             FCM token, whose getToken() this turns off. -->
+        <meta-data
+            android:name="firebase_messaging_installation_id_enabled"
+            android:value="true" />
         <!-- Delivers the scheduled "your turn is coming up" reminder. -->
         <receiver
             android:exported="false"

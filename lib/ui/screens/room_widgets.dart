@@ -9,6 +9,7 @@ import '../../app.dart' show rootOverlay;
 import '../../app_controller.dart';
 import '../../core/background_hosting.dart';
 import '../../core/format.dart';
+import '../../core/push.dart';
 import '../../core/room_watch.dart';
 import '../../models/member.dart';
 import '../../models/room_state.dart';
@@ -393,13 +394,18 @@ Future<void> toggleRoomAlerts(BuildContext context, Member admin) async {
     return;
   }
   final blocker = await RoomWatch.blocker();
+  // With push, rooms on the same Wi-Fi reach this phone without Bluetooth.
+  final wifi = Push.ready;
   Island.show(
     rootOverlay,
     title: 'You’ll hear when ${admin.firstName} opens a room',
     subtitle: switch (blocker) {
+      WatchBlocker.bluetoothOff when wifi => 'On your Wi-Fi. Turn on Bluetooth to hear about it nearby too',
+      WatchBlocker.bluetoothDenied when wifi => 'On your Wi-Fi. Allow Bluetooth to hear about it nearby too',
       WatchBlocker.bluetoothOff => 'Keep Bluetooth on so the alert can reach you',
       WatchBlocker.bluetoothDenied => 'Allow Bluetooth for Call Slot so the alert can reach you',
       WatchBlocker.notificationsOff => 'Turn on Call Slot’s notifications to see it',
+      null when wifi => 'On your Wi-Fi or nearby, even with Call Slot closed',
       null => 'Nearby, over Bluetooth, even with Call Slot closed',
     },
     icon: CupertinoIcons.bell_fill,

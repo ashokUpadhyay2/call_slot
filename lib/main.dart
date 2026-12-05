@@ -30,7 +30,7 @@ Future<void> main() async {
   Palette.brightness = controller.appearance.resolve(WidgetsBinding.instance.platformDispatcher.platformBrightness);
   SystemChrome.setSystemUIOverlayStyle(systemBarsStyle());
   unawaited(controller.loadSounds());
-  unawaited(controller.loadNotifications());
+  unawaited(controller.loadNotifications().then((_) => controller.startPush()));
   runApp(CallSlotApp(controller: controller));
   FrameStats.start();
 }

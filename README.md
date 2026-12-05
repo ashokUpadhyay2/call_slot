@@ -206,14 +206,28 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
   a queue (and, for the admin, when anyone does) and when your meeting starts
   or ends. They follow the ring/silent switch and can be turned off under
   your profile.
-- **Notifications.** There is no server, so notifications come from the app
-  itself while it's in the background: your turn, swap requests, your
+- **Notifications.** Room notifications come from the app itself, not a
+  server, while it's in the background: your turn, swap requests, your
   meeting ending or its next one being planned, and (for the admin) people
   joining or leaving the queue. iOS suspends apps shortly after they leave the
   screen, after which nothing can arrive; to cover that, a guest waiting in
   line gets one reminder scheduled for about three minutes before their turn.
   Delivery while the app is fully closed would need a push server (APNs/FCM)
   or Apple's Local Push Connectivity entitlement.
+- **Room alerts.** When an admin opens a room, others hear about it even with
+  the app closed (Android), unless they muted that admin or turned Room alerts
+  off in their profile. Two ways, one alert per room whichever comes first:
+  over **Bluetooth** to phones nearby (`RoomWatch`), and by **push** to phones
+  on the same Wi-Fi (`Push`, `RoomPushService`). The push goes through Firebase
+  Cloud Messaging (project `callslot-e25d3`, free Spark plan), sent by a small
+  Cloudflare Worker in `push-server/` (free plan) that tells networks apart by
+  their public internet address. A Wi-Fi with several internet lines has
+  several addresses, so each phone keeps up to 4 per Wi-Fi, and phones that
+  meet in a room on the same Wi-Fi pass theirs to each other (`WifiTopics`:
+  the room's `/info` and the guest's hello, never over Bluetooth). Changing
+  it: `cd push-server`, `npm test`,
+  `npx wrangler deploy`; its secrets live in Cloudflare only (see
+  `push-server/wrangler.toml`).
 
 - **The room in the background.** On **Android**, an open room keeps running
   while the admin's app is in the background or the screen is off: a

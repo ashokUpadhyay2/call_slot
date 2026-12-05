@@ -28,7 +28,15 @@ import 'room_session.dart';
 /// Only connections from private/local addresses are accepted. The device
 /// hosting a room is the admin's: it alone can start and complete meetings.
 class HostSession extends RoomSession {
-  HostSession._(this._engine, this._self, this._onPersist, this._advertise, this._log) {
+  HostSession._(
+    this._engine,
+    this._self,
+    this._onPersist,
+    this._advertise,
+    this._log,
+    this._wifiTopics,
+    this._onWifiTopics,
+  ) {
     // Meetings already in a restored room were logged when they happened.
     for (final e in _engine.state.history) {
       _logged[e.id] = e;
@@ -45,6 +53,13 @@ class HostSession extends RoomSession {
 
   /// Last version of each finished entry written to [_log].
   final Map<String, QueueEntry> _logged = {};
+
+  /// This phone's room-alert topics (see [WifiTopics]), handed to guests on
+  /// the same Wi-Fi in `/info`.
+  final WifiTopics? Function()? _wifiTopics;
+
+  /// Topics a guest on the same Wi-Fi passed on when it joined.
+  final void Function(WifiTopics topics)? _onWifiTopics;
 
   HttpServer? _server;
   BonsoirBroadcast? _broadcast;
@@ -71,6 +86,11 @@ class HostSession extends RoomSession {
   /// Private IPv4 addresses teammates can use to join manually.
   List<String> addresses = const [];
 
+  /// The Wi-Fi this phone is on ([lanKey]), null if none. Kept up to date
+  /// while the room is open, like [addresses].
+  String? get lan => _lan;
+  String? _lan;
+
   /// On a Wi-Fi (or Ethernet, or this phone's own hotspot) network where
   /// guests can find the room. Mobile data doesn't count: guests can't reach
   /// the room over it.
@@ -90,6 +110,8 @@ class HostSession extends RoomSession {
     RoomState? restore,
     MeetingLog? log,
     void Function(RoomState? state)? onPersist,
+    WifiTopics? Function()? wifiTopics,
+    void Function(WifiTopics topics)? onWifiTopics,
     bool advertise = true,
   }) async {
     final now = DateTime.now();
@@ -108,7 +130,15 @@ class HostSession extends RoomSession {
           availableFrom: availableFrom ?? now,
           availableMinutes: availableMinutes,
         );
-    final session = HostSession._(RoomEngine(initial, now: now), self, onPersist, advertise, log);
+    final session = HostSession._(
+      RoomEngine(initial, now: now),
+      self,
+      onPersist,
+      advertise,
+      log,
+      wifiTopics,
+      onWifiTopics,
+    );
     await session._start();
     return session;
   }
@@ -133,7 +163,8 @@ class HostSession extends RoomSession {
   Future<void> _start() async {
     await _bind();
     addresses = await localIPv4Addresses();
-    onLocalNetwork = (await lanIPv4Addresses()).isNotEmpty;
+    _lan = lanKey(await lanIPv4Addresses());
+    onLocalNetwork = _lan != null;
     if (_advertise) {
       await _announce();
       try {
@@ -226,11 +257,12 @@ class HostSession extends RoomSession {
   Future<void> _checkNetwork({bool reannounce = false}) async {
     if (_closed) return;
     final now = await localIPv4Addresses();
-    final lan = (await lanIPv4Addresses()).isNotEmpty;
+    final lan = lanKey(await lanIPv4Addresses());
     if (_closed) return;
-    if (!listEquals(now, addresses) || lan != onLocalNetwork) {
+    _lan = lan;
+    if (!listEquals(now, addresses) || (lan != null) != onLocalNetwork) {
       addresses = now;
-      onLocalNetwork = lan;
+      onLocalNetwork = lan != null;
       notifyListeners();
     }
     if (_advertise && (reannounce || _announced != _announceKey)) {
@@ -315,7 +347,9 @@ class HostSession extends RoomSession {
           _attach(WebSocketLink(await WebSocketTransformer.upgrade(req)));
         case '/info':
           req.response.headers.contentType = ContentType.json;
-          req.response.write(jsonEncode(_info()));
+          // Only over the network: Bluetooth reaches people who may not be
+          // on this Wi-Fi.
+          req.response.write(jsonEncode({..._info(), 'wifi': ?_wifiForGuests()}));
           await req.response.close();
         default:
           req.response.statusCode = HttpStatus.notFound;
@@ -367,6 +401,7 @@ class HostSession extends RoomSession {
         _reject(ws, 'That room has ended');
         return;
       }
+      if (ws.transport == RoomTransport.wifi) _takeWifiTopics(msg['wifi']);
       final wasOnline = _engine.isOnline(member.id);
       _clients[ws] = member;
       _refreshOnline();
@@ -388,6 +423,18 @@ class HostSession extends RoomSession {
       return;
     }
     _handle(member.id, msg, replyTo: ws);
+  }
+
+  /// This phone's room-alert topics, if they're for the Wi-Fi it's on.
+  Map<String, Object>? _wifiForGuests() {
+    final w = _wifiTopics?.call();
+    return w != null && sameLan(w.lan, _lan) ? wifiTopicsJson(w) : null;
+  }
+
+  /// Topics a guest passed on in its hello, if they're for this Wi-Fi.
+  void _takeWifiTopics(Object? json) {
+    final w = wifiTopicsFrom(json);
+    if (w != null && sameLan(w.lan, _lan)) _onWifiTopics?.call(w);
   }
 
   void _reject(RoomLink ws, String message) {

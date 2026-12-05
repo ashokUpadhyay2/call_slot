@@ -24,12 +24,14 @@ class ClientSession extends RoomSession {
     required String displayEmoji,
     String? roomId,
     Peripheral? bluetooth,
+    WifiTopics? Function()? wifiTopics,
   })  : _self = self,
         _candidates = [...candidates],
         _bluetooth = bluetooth,
         _displayName = displayName,
         _displayEmoji = displayEmoji,
-        _roomId = roomId;
+        _roomId = roomId,
+        _wifiTopics = wifiTopics;
 
   Member _self;
   final List<Uri> _candidates;
@@ -39,6 +41,10 @@ class ClientSession extends RoomSession {
   final String _displayName;
   final String _displayEmoji;
   String? _roomId;
+
+  /// This phone's room-alert topics (see [WifiTopics]), passed on to the
+  /// admin's phone when it's on the same Wi-Fi.
+  final WifiTopics? Function()? _wifiTopics;
 
   RoomLink? _link;
   RoomState? _state;
@@ -277,7 +283,17 @@ class ClientSession extends RoomSession {
       // Which room we mean: if the admin's device has moved on to another
       // room since, it says ours has ended instead of letting us in there.
       'room': ?_roomId,
+      'wifi': ?_wifiForHost(link),
     }));
+  }
+
+  /// This phone's room-alert topics, when [link] reaches the admin's phone
+  /// over the Wi-Fi they're for (the admin's own phone checks again).
+  Map<String, Object>? _wifiForHost(RoomLink link) {
+    final w = _wifiTopics?.call();
+    final host = address?.host;
+    if (w == null || host == null || link.transport != RoomTransport.wifi) return null;
+    return sameLan(w.lan, lanKey([host])) ? wifiTopicsJson(w) : null;
   }
 
   void _onData(String data) {
