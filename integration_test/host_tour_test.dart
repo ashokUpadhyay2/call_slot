@@ -81,6 +81,8 @@ void main() {
     await pumpFor(t, const Duration(milliseconds: 900));
 
     // Create a room: available from now for one hour.
+    await t.ensureVisible(find.text('Create a room'));
+    await pumpFor(t, const Duration(milliseconds: 400));
     await t.tap(find.text('Create a room'));
     await pumpFor(t, const Duration(milliseconds: 1200));
     await t.enterText(find.byType(EditableText).at(0), '1:1s with Priya');
@@ -242,12 +244,13 @@ void main() {
     await capture(t, 'admin_14_your_rooms');
 
     // Room history on the home screen; a room opens its own timeline.
-    // The room just ended can stay listed nearby for a moment; once it goes
-    // the page shifts, so let the lobby settle before aiming at a row.
-    await pumpUntilFound(t, find.text('Looking for rooms…'), timeout: const Duration(seconds: 30));
+    // An admin's own room never shows among the rooms nearby, so the page
+    // doesn't shift when it goes.
+    expect(find.text('Other rooms nearby'), findsNothing);
+    expect(find.text('Looking for rooms…'), findsNothing);
     await pumpFor(t, const Duration(milliseconds: 600));
     await t.scrollUntilVisible(find.text('Room history'), 300, scrollable: find.byType(Scrollable).first);
-    // Further up by the heading itself, so the room's row clears the floating dock.
+    // Further up by the heading itself, so the room's row is well in view.
     await t.drag(find.text('Room history'), const Offset(0, -320));
     await pumpFor(t, const Duration(milliseconds: 1000));
     await capture(t, 'admin_14b_room_history');

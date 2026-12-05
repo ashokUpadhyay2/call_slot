@@ -69,7 +69,9 @@ void main() {
 
       // The app joins by address and lines up.
       errors.phase = 'join';
-      await t.tap(find.byIcon(CupertinoIcons.link));
+      await t.ensureVisible(find.text('Join by address'));
+      await pumpFor(t, const Duration(milliseconds: 400));
+      await t.tap(find.text('Join by address'));
       await pumpFor(t, const Duration(milliseconds: 900));
       await t.enterText(find.byType(EditableText).first, '127.0.0.1:${host.port}');
       FocusManager.instance.primaryFocus?.unfocus();

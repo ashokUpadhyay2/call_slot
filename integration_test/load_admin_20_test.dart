@@ -47,6 +47,8 @@ void main() {
     await t.tap(find.text('Log in'));
     await pumpUntilFound(t, find.text('Create a room'), timeout: const Duration(seconds: 20));
     await pumpFor(t, const Duration(milliseconds: 1500));
+    await t.ensureVisible(find.text('Create a room'));
+    await pumpFor(t, const Duration(milliseconds: 400));
     await t.tap(find.text('Create a room'));
     await pumpFor(t, const Duration(milliseconds: 1200));
     await t.enterText(find.byType(EditableText).at(0), 'Weekly 1:1s with Priya');

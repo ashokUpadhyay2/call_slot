@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show pi;
 
 import 'package:bluetooth_low_energy/bluetooth_low_energy.dart' show BluetoothLowEnergyState;
 import 'package:flutter/cupertino.dart';
@@ -54,7 +55,8 @@ class _HomeScreenState extends State<HomeScreen> {
     // needs notifications (asked after the Bluetooth prompt).
     unawaited(app.notifier.requestPermission());
     _loadIps();
-    _ipTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadIps());
+    // Often enough that the Wi-Fi icon follows the phone's Wi-Fi quickly.
+    _ipTimer = Timer.periodic(const Duration(seconds: 3), (_) => _loadIps());
   }
 
   @override
@@ -78,9 +80,16 @@ class _HomeScreenState extends State<HomeScreen> {
     return box.localToGlobal(box.size.center(Offset.zero));
   }
 
-  Offset get _dockOrigin {
-    final mq = MediaQuery.of(context);
-    return Offset(mq.size.width / 2, mq.size.height - mq.padding.bottom - 50);
+  /// The buttons under the rooms.
+  final GlobalKey _actionsKey = GlobalKey();
+
+  /// Where a room opened from those buttons grows from: their middle, or the
+  /// screen's when they're scrolled away.
+  Offset get _actionsOrigin {
+    final screen = MediaQuery.sizeOf(context);
+    final c = _actionsKey.currentContext;
+    final at = c == null ? null : _centerOf(c);
+    return at == null || at.dy < 0 || at.dy > screen.height ? screen.center(Offset.zero) : at;
   }
 
   void _pushRoom(RoomSession s, Offset origin) => Navigator.of(context).push(
@@ -132,7 +141,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!app.isAdmin) return;
     final current = app.session;
     if (current is HostSession) {
-      _pushRoom(current, _dockOrigin);
+      _pushRoom(current, _actionsOrigin);
       return;
     }
     final r = await showGlassSheet<CreateRoomResult>(
@@ -148,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> {
         availableFrom: r.availableFrom,
         availableMinutes: r.availableMinutes,
       );
-      if (mounted) _pushRoom(s, _dockOrigin);
+      if (mounted) _pushRoom(s, _actionsOrigin);
     } catch (e) {
       Island.show(
         rootOverlay,
@@ -240,7 +249,7 @@ class _HomeScreenState extends State<HomeScreen> {
       name: r.host,
       emoji: '📡',
     );
-    _pushRoom(s, _dockOrigin);
+    _pushRoom(s, _actionsOrigin);
   }
 
   @override
@@ -250,254 +259,212 @@ class _HomeScreenState extends State<HomeScreen> {
     final wide = mq.size.width >= 700;
     final hPad = wide ? 36.0 : 20.0;
 
+    Widget constrained(Widget child) => Center(
+          child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 940), child: child),
+        );
+
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          // Cards share one backdrop capture; the floating dock takes its own
-          // so it bends the cards scrolling under it.
-          BackdropGroup(child: CustomScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
+      // Cards share one backdrop capture.
+      body: BackdropGroup(
+        child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.only(top: mq.padding.top),
+              sliver: CupertinoSliverRefreshControl(
+                onRefresh: () async {
+                  await app.discovery.restart();
+                  await Future<void>.delayed(
+                    const Duration(milliseconds: 900),
+                  );
+                },
+              ),
             ),
-            slivers: [
-              SliverPadding(
-                padding: EdgeInsets.only(top: mq.padding.top),
-                sliver: CupertinoSliverRefreshControl(
-                  onRefresh: () async {
-                    await app.discovery.restart();
-                    await Future<void>.delayed(
-                      const Duration(milliseconds: 900),
-                    );
-                  },
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
+              sliver: SliverToBoxAdapter(
+                child: ListenableBuilder(
+                  listenable: app.discovery,
+                  builder: (context, _) => _Header(
+                    ips: _ips,
+                    wide: wide,
+                    onProfile: _profile,
+                    bluetooth: app.discovery.bluetoothOn,
+                  ),
                 ),
               ),
+            ),
+            if (app.session != null)
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
+                padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
                 sliver: SliverToBoxAdapter(
-                  child: ListenableBuilder(
-                    listenable: app.discovery,
-                    builder: (context, _) => _Header(
-                      ips: _ips,
-                      wide: wide,
-                      onProfile: _profile,
-                      bluetooth: app.discovery.bluetoothOn,
+                  child: constrained(
+                    _CurrentRoomCard(
+                      key: ValueKey(app.session),
+                      session: app.session!,
+                      onOpen: (c) => _pushRoom(app.session!, _centerOf(c)),
+                    ),
+                  ),
+                ),
+              )
+            else if (app.resumableRoom != null)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
+                sliver: SliverToBoxAdapter(
+                  child: _ResumeCard(
+                    room: app.resumableRoom!,
+                    onResume: (c) => _resume(c, app.resumableRoom!),
+                    onDiscard: app.discardResumable,
+                  ),
+                ),
+              ),
+            // An admin's rooms: the ones to open again, or where to start.
+            if (app.isAdmin && app.session == null && (app.savedRooms.isNotEmpty || app.resumableRoom == null))
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 30, hPad, 0),
+                sliver: SliverToBoxAdapter(
+                  child: constrained(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (app.savedRooms.isNotEmpty)
+                          _YourRooms(
+                            rooms: app.savedRooms,
+                            onOpen: _create,
+                            onForget: _forget,
+                          )
+                        else
+                          _FirstRoom(again: app.localHistory.records.isNotEmpty, onCreate: _create),
+                        ListenableBuilder(
+                          listenable: app.discovery,
+                          builder: (context, _) => !_BluetoothHint.shows(app.discovery)
+                              ? const SizedBox.shrink()
+                              : Padding(
+                                  padding: const EdgeInsets.only(top: 12),
+                                  child: _BluetoothHint(discovery: app.discovery, isAdmin: true, compact: true),
+                                ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              if (app.session != null)
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
-                  sliver: SliverToBoxAdapter(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 940),
-                        child: _CurrentRoomCard(
-                          key: ValueKey(app.session),
-                          session: app.session!,
-                          onOpen: (c) => _pushRoom(app.session!, _centerOf(c)),
-                        ),
+            ListenableBuilder(
+              listenable: app.discovery,
+              builder: (context, _) {
+                final admin = app.isAdmin;
+                // An admin's own room is in the card at the top; the list is
+                // other admins' rooms, and only when there are some.
+                final rooms = [
+                  for (final r in app.discovery.rooms)
+                    if (!admin || (r.hostId != app.profile!.id && r.id != app.session?.roomId)) r,
+                ];
+                if (admin && rooms.isEmpty) return const SliverToBoxAdapter();
+                // Side by side where there's space (tablets); each card only
+                // as tall as what's in it.
+                final columns = ((mq.size.width - 2 * hPad) / (470 + 16)).ceil().clamp(1, 6);
+                final rowCount = (rooms.length / columns).ceil();
+                Widget card(int i) => _RoomCard(
+                      key: ValueKey(rooms[i].id),
+                      room: rooms[i],
+                      index: i,
+                      isMine: app.session?.isHost == true && app.session?.roomId == rooms[i].id,
+                      isJoined: app.session?.roomId == rooms[i].id,
+                      onTap: (c) => _openDiscovered(c, rooms[i]),
+                    );
+                return SliverMainAxisGroup(
+                  slivers: [
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(hPad + 2, 30, hPad, 14),
+                      sliver: SliverToBoxAdapter(
+                        child: SectionHeader(title: admin ? 'Other rooms nearby' : 'Rooms nearby', count: rooms.length),
                       ),
                     ),
-                  ),
-                )
-              else if (app.resumableRoom != null)
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 0),
-                  sliver: SliverToBoxAdapter(
-                    child: _ResumeCard(
-                      room: app.resumableRoom!,
-                      onResume: (c) => _resume(c, app.resumableRoom!),
-                      onDiscard: app.discardResumable,
-                    ),
-                  ),
-                ),
-              if (app.isAdmin && app.session == null && app.savedRooms.isNotEmpty)
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(hPad, 30, hPad, 0),
-                  sliver: SliverToBoxAdapter(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 940),
-                        child: _YourRooms(
-                          rooms: app.savedRooms,
-                          onOpen: _create,
-                          onForget: _forget,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ListenableBuilder(
-                listenable: app.discovery,
-                builder: (context, _) {
-                  final rooms = app.discovery.rooms;
-                  return SliverMainAxisGroup(
-                    slivers: [
+                    if (rooms.isEmpty)
                       SliverPadding(
-                        padding: EdgeInsets.fromLTRB(hPad + 2, 30, hPad, 14),
+                        padding: EdgeInsets.symmetric(horizontal: hPad),
                         sliver: SliverToBoxAdapter(
-                          child: SectionHeader(
-                            title: 'Rooms nearby',
-                            count: rooms.length,
-                            trailing: const _ScanningPill(),
-                          ),
+                          child: constrained(_EmptyNearby(discovery: app.discovery)),
                         ),
+                      )
+                    else if (_BluetoothHint.shows(app.discovery) && !admin)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
+                        sliver: SliverToBoxAdapter(child: _BluetoothHint(discovery: app.discovery, compact: true)),
                       ),
-                      if (rooms.isEmpty)
-                        SliverToBoxAdapter(
-                          child: _EmptyNearby(discovery: app.discovery),
-                        )
-                      else if (!app.discovery.bluetoothOn)
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
-                          sliver: SliverToBoxAdapter(child: _BluetoothHint(discovery: app.discovery, compact: true)),
-                        ),
-                      if (rooms.isNotEmpty)
-                        SliverPadding(
-                          padding: EdgeInsets.symmetric(horizontal: hPad),
-                          sliver: SliverGrid(
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 470,
-                                  mainAxisExtent: 200,
-                                  crossAxisSpacing: 16,
-                                  mainAxisSpacing: 16,
-                                ),
-                            delegate: SliverChildBuilderDelegate(
-                              childCount: rooms.length,
-                              (context, i) => _RoomCard(
-                                key: ValueKey(rooms[i].id),
-                                room: rooms[i],
-                                index: i,
-                                isMine:
-                                    app.session?.isHost == true &&
-                                    app.session?.roomId == rooms[i].id,
-                                isJoined: app.session?.roomId == rooms[i].id,
-                                onTap: (c) => _openDiscovered(c, rooms[i]),
-                              ),
+                    if (rooms.isNotEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.symmetric(horizontal: hPad),
+                        sliver: SliverList.builder(
+                          itemCount: rowCount,
+                          itemBuilder: (context, r) => Padding(
+                            padding: EdgeInsets.only(bottom: r == rowCount - 1 ? 0 : 16),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (var c = 0; c < columns; c++) ...[
+                                  if (c > 0) const SizedBox(width: 16),
+                                  Expanded(
+                                    child: r * columns + c < rooms.length
+                                        ? card(r * columns + c)
+                                        : const SizedBox.shrink(),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                         ),
-                    ],
-                  );
-                },
+                      ),
+                  ],
+                );
+              },
+            ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(hPad, 30, hPad, 0),
+              sliver: SliverToBoxAdapter(
+                child: constrained(
+                  KeyedSubtree(
+                    key: _actionsKey,
+                    child: _Actions(
+                      isAdmin: app.isAdmin,
+                      hosting: app.session is HostSession,
+                      creating: _creating,
+                      wide: wide,
+                      onCreate: _create,
+                      onHistory: _history,
+                      onJoinByAddress: _joinByAddress,
+                    ),
+                  ),
+                ),
               ),
-              ListenableBuilder(
-                listenable: app.localHistory,
-                builder: (context, _) {
-                  final records = app.localHistory.records;
-                  if (records.isEmpty) return const SliverToBoxAdapter();
-                  return SliverPadding(
-                    padding: EdgeInsets.fromLTRB(hPad, 34, hPad, 0),
-                    sliver: SliverToBoxAdapter(
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 940),
-                          child: _RoomHistory(
-                            records: records,
-                            ownMeetings: !app.isAdmin,
-                            onOpen: _history,
-                          ),
-                        ),
+            ),
+            ListenableBuilder(
+              listenable: app.localHistory,
+              builder: (context, _) {
+                final records = app.localHistory.records;
+                if (records.isEmpty) return const SliverToBoxAdapter();
+                return SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 34, hPad, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: constrained(
+                      _RoomHistory(
+                        records: records,
+                        ownMeetings: !app.isAdmin,
+                        onOpen: _history,
                       ),
                     ),
-                  );
-                },
-              ),
-              SliverToBoxAdapter(
-                child: SizedBox(height: 150 + mq.padding.bottom),
-              ),
-            ],
-          )),
-          // Floating glass dock.
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, mq.padding.bottom + 14),
-              child:
-                  Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 520),
-                          child: Glass(
-                            radius: 37,
-                            blur: 30,
-                            floating: true, // rooms scroll underneath
-                            padding: const EdgeInsets.all(8),
-                            child: app.isAdmin
-                                ? Row(
-                                    children: [
-                                      Expanded(
-                                        child: PrimaryButton(
-                                          label: app.session is HostSession
-                                              ? 'Open my room'
-                                              : 'Create a room',
-                                          icon: app.session is HostSession
-                                              ? CupertinoIcons.arrow_up_right
-                                              : CupertinoIcons.add,
-                                          busy: _creating,
-                                          onTap: _create,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      GlassIconButton(
-                                        icon: CupertinoIcons.clock,
-                                        size: 58,
-                                        onTap: _history,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      GlassIconButton(
-                                        icon: CupertinoIcons.link,
-                                        size: 58,
-                                        onTap: _joinByAddress,
-                                      ),
-                                    ],
-                                  )
-                                : Row(
-                                    children: [
-                                      const SizedBox(width: 14),
-                                      Icon(
-                                        CupertinoIcons.hand_point_right_fill,
-                                        size: 20,
-                                        color: Palette.sage,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Text(
-                                          'Tap a room to join its queue',
-                                          style: T.callout,
-                                        ),
-                                      ),
-                                      GlassIconButton(
-                                        icon: CupertinoIcons.clock,
-                                        size: 58,
-                                        onTap: _history,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      GlassIconButton(
-                                        icon: CupertinoIcons.link,
-                                        size: 58,
-                                        onTap: _joinByAddress,
-                                      ),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      )
-                      .animate(delay: 350.ms)
-                      .moveY(
-                        begin: 140,
-                        end: 0,
-                        duration: 850.ms,
-                        curve: Curves.easeOutBack,
-                      )
-                      .fadeIn(duration: 400.ms),
+                  ),
+                );
+              },
             ),
-          ),
-        ],
+            SliverToBoxAdapter(
+              child: SizedBox(height: 40 + mq.padding.bottom),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -541,23 +508,15 @@ class _Header extends StatelessWidget {
                               style: T.largeTitle.copyWith(fontSize: wide ? 44 : 36),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Tag(
-                            app.isAdmin ? 'ADMIN' : 'GUEST',
-                            filled: app.isAdmin,
-                            icon: app.isAdmin ? CupertinoIcons.star_fill : CupertinoIcons.person_fill,
-                          ),
+                          const SizedBox(width: 12),
+                          _NetworkStatus(ips: ips, bluetooth: bluetooth, isAdmin: app.isAdmin),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        [
-                          ips.isEmpty ? 'Not on a local network' : 'On local network · ${ips.first}',
-                          bluetooth ? 'Bluetooth on' : 'Bluetooth off',
-                        ].join(' · '),
-                        style: T.caption,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                      Tag(
+                        app.isAdmin ? 'ADMIN' : 'GUEST',
+                        filled: app.isAdmin,
+                        icon: app.isAdmin ? CupertinoIcons.star_fill : CupertinoIcons.person_fill,
                       ),
                     ],
                   )
@@ -581,87 +540,312 @@ class _Header extends StatelessWidget {
   }
 }
 
-class _ScanningPill extends StatelessWidget {
-  const _ScanningPill();
+/// Wi-Fi and Bluetooth, next to the name: lit while on, struck through
+/// while off, and amber when both are off (no room can be found, or found
+/// by anyone, without one of them). A tap says more.
+class _NetworkStatus extends StatelessWidget {
+  const _NetworkStatus({required this.ips, required this.bluetooth, required this.isAdmin});
+  final List<String> ips;
+  final bool bluetooth;
+
+  /// An admin's rooms are found through these; a guest finds rooms with them.
+  final bool isAdmin;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      SizedBox.square(
-        dimension: 18,
-        child: Ripples(
-          size: 18,
-          count: 2,
-          period: const Duration(milliseconds: 1800),
-          intensity: 1.6,
+  Widget build(BuildContext context) {
+    final wifi = ips.isNotEmpty;
+    final neither = !wifi && !bluetooth;
+    final bothOff = isAdmin
+        ? 'With both off, no one can find your room. Turn on Wi-Fi or Bluetooth.'
+        : 'With both off, you can’t find any rooms. Turn on Wi-Fi or Bluetooth.';
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _StatusIcon(
+          icon: CupertinoIcons.wifi,
+          on: wifi,
+          warn: neither,
+          label: wifi ? 'On Wi-Fi' : 'Not on Wi-Fi',
+          detail: neither
+              ? bothOff
+              : switch ((wifi, isAdmin)) {
+                  (true, true) => 'People on this Wi-Fi can find your room. This device is at ${ips.first}.',
+                  (true, false) => 'Rooms on this Wi-Fi show up here. This device is at ${ips.first}.',
+                  (false, true) => 'Join a Wi-Fi so people on it can find your room.',
+                  (false, false) => 'Join a Wi-Fi to see the rooms on it.',
+                },
         ),
-      ),
-      const SizedBox(width: 6),
-      Text('Scanning', style: T.caption),
-    ],
-  );
+        const SizedBox(width: 6),
+        _StatusIcon(
+          icon: CupertinoIcons.bluetooth,
+          on: bluetooth,
+          warn: neither,
+          label: bluetooth ? 'Bluetooth on' : 'Bluetooth off',
+          detail: neither
+              ? bothOff
+              : switch ((bluetooth, isAdmin)) {
+                  (true, true) => 'People nearby can find your room, even off this Wi-Fi.',
+                  (true, false) => 'Rooms nearby show up even off this Wi-Fi.',
+                  (false, true) => 'Turn it on so people nearby can find your room, even off this Wi-Fi.',
+                  (false, false) => 'Turn it on to see rooms nearby, even off this Wi-Fi.',
+                },
+        ),
+      ],
+    );
+  }
 }
 
+class _StatusIcon extends StatelessWidget {
+  const _StatusIcon({
+    required this.icon,
+    required this.on,
+    required this.warn,
+    required this.label,
+    required this.detail,
+  });
+  final IconData icon;
+  final bool on;
+
+  /// Off, and so is the other one.
+  final bool warn;
+  final String label;
+  final String detail;
+
+  static const double _size = 30;
+
+  @override
+  Widget build(BuildContext context) {
+    final off = warn ? Palette.spent : Palette.sage;
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: () => Island.show(rootOverlay, title: label, subtitle: detail, icon: icon),
+        pressedScale: 0.88,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          width: _size,
+          height: _size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: on ? Palette.mint : off.withValues(alpha: warn ? 0.14 : 0),
+            border: Border.all(color: on ? Palette.mint : off.withValues(alpha: warn ? 0.7 : 0.35)),
+            boxShadow: [
+              if (on) BoxShadow(color: Palette.mint.withValues(alpha: Palette.isLight ? 0.25 : 0.45), blurRadius: 12),
+            ],
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(icon, size: 15, color: on ? Palette.ink : off.withValues(alpha: warn ? 1 : 0.6)),
+              if (!on)
+                Transform.rotate(
+                  angle: -pi / 4,
+                  child: Container(
+                    width: 19,
+                    height: 1.6,
+                    decoration: BoxDecoration(
+                      color: off.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(1),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An admin with no rooms yet: where to start, instead of looking for rooms.
+class _FirstRoom extends StatelessWidget {
+  const _FirstRoom({required this.again, required this.onCreate});
+
+  /// Has had rooms before (and since cleared them from the list).
+  final bool again;
+  final VoidCallback onCreate;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(left: 2, bottom: 14),
+            child: SectionHeader(title: 'Your rooms'),
+          ),
+          Pressable(
+            onTap: onCreate,
+            pressedScale: 0.97,
+            child: Glass(
+              radius: 24,
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+              child: Row(
+                children: [
+                  const RoomBadge(size: 40),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(again ? 'Create a room' : 'Start by creating your first room', style: T.headline),
+                        const SizedBox(height: 4),
+                        Text(
+                          again
+                              ? 'Rooms you create stay here, ready to open again with a tap.'
+                              : 'Name it and say how long you’re free. People on your Wi-Fi or nearby '
+                                  'can then join the queue to meet you.',
+                          style: T.caption,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(CupertinoIcons.add, size: 20, color: Palette.sage),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ).animate().fadeIn(duration: 500.ms);
+}
+
+/// No rooms found yet: what to expect, in a card no taller than it needs.
 class _EmptyNearby extends StatelessWidget {
   const _EmptyNearby({required this.discovery});
   final DiscoveryService discovery;
 
   @override
-  Widget build(BuildContext context) =>
-      Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Glass(
+            radius: 24,
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Ripples(
-                  size: 240,
-                  child: Glass(
-                    radius: 46,
-                    width: 92,
-                    height: 92,
-                    highlight: true,
-                    child: Icon(
-                      discovery.bluetoothOn ? CupertinoIcons.dot_radiowaves_left_right : CupertinoIcons.wifi,
-                      size: 38,
-                      color: Palette.mint,
-                    ),
-                  ),
-                ),
                 Text('Looking for rooms…', style: T.headline),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 Text(
                   discovery.bluetoothOn
-                      ? 'Rooms show up here as soon as you’re near\nan admin’s device, or on the same Wi-Fi.'
-                      : discovery.error ?? 'Rooms that admins create on this Wi-Fi\nshow up here automatically.',
-                  textAlign: TextAlign.center,
-                  style: T.body.copyWith(
-                    color: Palette.mint.withValues(alpha: 0.6),
-                  ),
+                      ? 'Rooms show up here as soon as you’re near an admin’s device, or on the same Wi-Fi.'
+                      : discovery.error ?? 'Rooms that admins create on this Wi-Fi show up here automatically.',
+                  style: T.caption,
                 ),
-                if (!discovery.bluetoothOn) ...[
-                  const SizedBox(height: 16),
-                  _BluetoothHint(discovery: discovery),
+              ],
+            ),
+          ),
+          if (_BluetoothHint.shows(discovery)) ...[
+            const SizedBox(height: 12),
+            _BluetoothHint(discovery: discovery),
+          ],
+        ],
+      ).animate().fadeIn(duration: 500.ms);
+}
+
+/// What there is to do from here, under the rooms nearby: create a room (the
+/// admin) or join one by its address (a guest), and look back over meetings.
+class _Actions extends StatelessWidget {
+  const _Actions({
+    required this.isAdmin,
+    required this.hosting,
+    required this.creating,
+    required this.wide,
+    required this.onCreate,
+    required this.onHistory,
+    required this.onJoinByAddress,
+  });
+
+  final bool isAdmin;
+
+  /// This admin's room is already open: the main button goes back to it.
+  final bool hosting;
+  final bool creating;
+  final bool wide;
+  final VoidCallback onCreate;
+  final VoidCallback onHistory;
+  final VoidCallback onJoinByAddress;
+
+  static const double _height = 56;
+  static const double _gap = 10;
+  static const double _padding = 12;
+
+  @override
+  Widget build(BuildContext context) {
+    final buttons = <Widget>[
+      if (isAdmin)
+        PrimaryButton(
+          label: hosting ? 'Open my room' : 'Create a room',
+          icon: hosting ? CupertinoIcons.arrow_up_right : CupertinoIcons.add,
+          height: _height,
+          busy: creating,
+          onTap: onCreate,
+        ),
+      GlassButton(
+        label: 'Your meeting history',
+        icon: CupertinoIcons.clock,
+        height: _height,
+        expand: true,
+        onTap: onHistory,
+      ),
+      // Admins host rooms; only guests join one by its address.
+      if (!isAdmin)
+        GlassButton(
+          label: 'Join by address',
+          icon: CupertinoIcons.link,
+          height: _height,
+          expand: true,
+          onTap: onJoinByAddress,
+        ),
+    ];
+    return Glass(
+      // Rounded to match the buttons inside it.
+      radius: _height / 2 + _padding,
+      padding: const EdgeInsets.all(_padding),
+      child: wide
+          ? Row(
+              children: [
+                for (final (i, b) in buttons.indexed) ...[
+                  if (i > 0) const SizedBox(width: _gap),
+                  Expanded(child: b),
+                ],
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, b) in buttons.indexed) ...[
+                  if (i > 0) const SizedBox(height: _gap),
+                  b,
                 ],
               ],
             ),
-          )
-          .animate()
-          .fadeIn(duration: 700.ms)
-          .scaleXY(begin: 0.94, end: 1, curve: Curves.easeOutCubic);
+    ).animate().fadeIn(duration: 450.ms).moveY(begin: 10, end: 0, curve: Curves.easeOutCubic);
+  }
 }
 
 /// Bluetooth is off or not allowed, so rooms nearby can't be seen unless
 /// they're on the same Wi-Fi.
 class _BluetoothHint extends StatelessWidget {
-  const _BluetoothHint({required this.discovery, this.compact = false});
+  const _BluetoothHint({required this.discovery, this.isAdmin = false, this.compact = false});
   final DiscoveryService discovery;
+
+  /// For an admin, Bluetooth is how people nearby find their room.
+  final bool isAdmin;
   final bool compact;
+
+  /// Whether there's anything to say: Bluetooth is off or not allowed.
+  static bool shows(DiscoveryService d) =>
+      d.bluetoothState == BluetoothLowEnergyState.unauthorized || d.bluetoothState == BluetoothLowEnergyState.poweredOff;
 
   @override
   Widget build(BuildContext context) {
+    final why = isAdmin ? 'so people nearby can find your room' : 'to see rooms nearby';
     final (text, action) = switch (discovery.bluetoothState) {
-      BluetoothLowEnergyState.unauthorized => ('Allow Bluetooth to see rooms nearby, even off this Wi-Fi.', 'Allow'),
-      BluetoothLowEnergyState.poweredOff => ('Turn on Bluetooth to see rooms nearby, even off this Wi-Fi.', null),
+      BluetoothLowEnergyState.unauthorized => ('Allow Bluetooth $why, even off this Wi-Fi.', 'Allow'),
+      BluetoothLowEnergyState.poweredOff => ('Turn on Bluetooth $why, even off this Wi-Fi.', null),
       _ => (null, null),
     };
     if (text == null) return const SizedBox.shrink();
@@ -779,7 +963,7 @@ class _RoomCard extends StatelessWidget {
                           ),
                       ],
                     ),
-                    const Spacer(),
+                    const SizedBox(height: 16),
                     _LiveStatus(room: room),
                     const SizedBox(height: 12),
                     Row(
@@ -788,19 +972,24 @@ class _RoomCard extends StatelessWidget {
                           members: info?.online ?? const [],
                           size: 28,
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 10),
                         if (info != null)
-                          Text(
-                            [
-                              info.waiting == 0
-                                  ? 'No one waiting'
-                                  : '${info.waiting} waiting',
-                              if (info.minutesLeft != null)
-                                info.full
-                                    ? 'queue full'
-                                    : '${fmtMinutes(info.minutesLeft!)} remaining',
-                            ].join(' · '),
-                            style: T.caption,
+                          Expanded(
+                            child: Text(
+                              [
+                                info.waiting == 0
+                                    ? 'No one waiting'
+                                    : '${info.waiting} waiting',
+                                if (info.minutesLeft != null)
+                                  info.full
+                                      ? 'queue full'
+                                      : '${fmtMinutes(info.minutesLeft!)} remaining',
+                              ].join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: T.caption,
+                            ),
                           ),
                       ],
                     ),

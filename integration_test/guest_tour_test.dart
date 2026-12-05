@@ -78,7 +78,9 @@ void main() {
       await capture(t, 'guest_02_home');
       await t.tap(find.text('1:1s with Priya'));
     } else {
-      await t.tap(find.byIcon(CupertinoIcons.link));
+      await t.ensureVisible(find.text('Join by address'));
+      await pumpFor(t, const Duration(milliseconds: 400));
+      await t.tap(find.text('Join by address'));
       await pumpFor(t, const Duration(milliseconds: 900));
       await t.enterText(find.byType(EditableText).first, '127.0.0.1:${admin.port}');
       FocusManager.instance.primaryFocus?.unfocus();
@@ -172,7 +174,9 @@ void main() {
     // From the lobby a guest still has their own meetings, and only theirs.
     await t.tap(find.byIcon(CupertinoIcons.chevron_back).first);
     await pumpFor(t, const Duration(milliseconds: 1200));
-    await t.tap(find.byIcon(CupertinoIcons.clock).last);
+    await t.ensureVisible(find.text('Your meeting history'));
+    await pumpFor(t, const Duration(milliseconds: 400));
+    await t.tap(find.text('Your meeting history'));
     await pumpFor(t, const Duration(milliseconds: 1500));
     expect(find.textContaining('Promo discussion'), findsOneWidget);
     expect(find.textContaining('Q4 roadmap'), findsNothing);
