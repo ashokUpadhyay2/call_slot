@@ -20,11 +20,13 @@ import '../widgets/common.dart';
 import '../widgets/glass.dart';
 import '../widgets/island.dart';
 import '../widgets/pressable.dart';
+import '../widgets/time_chart.dart';
 import '../widgets/transitions.dart';
 
 /// Past meetings as a timeline, newest first and grouped by day, that can be
 /// narrowed to one person or one room, filtered by period and how meetings
-/// went, and exported as CSV.
+/// went, and exported as CSV. Each day shows as a list or as a Gantt chart
+/// (who met when, and for how long), like the room's live timeline.
 ///
 /// Always this device's own history. The admin sees every meeting they ran
 /// (every room, every day) and can plan anyone's next meeting from here; a
@@ -55,6 +57,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   /// Period, length and order (the filter sheet).
   HistoryFilter _filter = const HistoryFilter();
+
+  /// Each day as a Gantt chart rather than a list. Kept while the app runs,
+  /// so it opens the way it was last left.
+  static bool _lastGantt = false;
+  bool _gantt = _lastGantt;
 
   /// Where the share sheet points from on iPad.
   final GlobalKey _exportKey = GlobalKey();
@@ -249,6 +256,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       textCapitalization: TextCapitalization.words,
                       onChanged: (_) => setState(() {}),
                     ),
+                    if (records.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      _ViewSwitch(gantt: _gantt, onChanged: (g) => setState(() => _gantt = _lastGantt = g)),
+                    ],
                     if (!_filter.isDefault) ...[
                       const SizedBox(height: 10),
                       _ActiveFilters(
@@ -345,6 +356,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     showPerson: _person == null,
                     showRoom: _room == null && rooms.length > 1,
                     localTime: _localTime,
+                    gantt: _gantt,
+                    clockOffset: widget.session?.clockOffset ?? Duration.zero,
                   ),
                 ).animate(delay: (40 * i.clamp(0, 10)).ms).fadeIn(duration: 350.ms).moveY(begin: 14, end: 0),
               ),
@@ -400,6 +413,72 @@ class _BadgeButton extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// How each day's meetings are shown: as a list, or as a Gantt chart.
+class _ViewSwitch extends StatelessWidget {
+  const _ViewSwitch({required this.gantt, required this.onChanged});
+  final bool gantt;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Glass(
+        radius: 24,
+        blur: 18,
+        elevated: false,
+        padding: const EdgeInsets.all(4),
+        child: Row(
+          children: [
+            Expanded(child: _segment('List view', CupertinoIcons.list_bullet, selected: !gantt, value: false)),
+            const SizedBox(width: 4),
+            Expanded(child: _segment('Gantt view', CupertinoIcons.chart_bar_alt_fill, selected: gantt, value: true)),
+          ],
+        ),
+      );
+
+  Widget _segment(String label, IconData icon, {required bool selected, required bool value}) {
+    final color = selected ? Palette.ink : Palette.mint;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Pressable(
+        onTap: () {
+          if (selected) return;
+          HapticFeedback.selectionClick();
+          onChanged(value);
+        },
+        pressedScale: 0.96,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          constraints: const BoxConstraints(minHeight: 38),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: selected ? Palette.mint : const Color(0x00000000),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 6),
+              // Large text shrinks to fit rather than being cut short.
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: T.callout.copyWith(color: color, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// What the filter sheet has switched on, each removable with a tap.
@@ -807,6 +886,8 @@ class _DayCard extends StatelessWidget {
     required this.showPerson,
     required this.showRoom,
     required this.localTime,
+    required this.gantt,
+    required this.clockOffset,
   });
 
   final DateTime day;
@@ -816,6 +897,60 @@ class _DayCard extends StatelessWidget {
   final bool showPerson;
   final bool showRoom;
   final DateTime Function(DateTime) localTime;
+
+  /// As a Gantt chart rather than a list.
+  final bool gantt;
+
+  /// Host clock minus this device's, for the chart's clock times.
+  final Duration clockOffset;
+
+  /// The day's meetings as a Gantt chart: a row per person (who they met,
+  /// for a guest), each meeting a bar, over the part of the day they span.
+  Widget _chart() {
+    final sorted = [...meetings]..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+    final byPerson = <String, ({Member member, List<MeetingSpan> spans})>{};
+    for (final r in sorted) {
+      final who = own ? (r.meetingWith.isEmpty ? 'Admin' : r.meetingWith) : r.guestName;
+      final row = byPerson.putIfAbsent(
+        who.trim().toLowerCase(),
+        () => (member: Member(id: own || r.guestId.isEmpty ? who : r.guestId, name: who), spans: []),
+      );
+      row.spans.add(MeetingSpan(
+        id: r.id,
+        start: r.startedAt,
+        end: r.endedAt.isBefore(r.startedAt) ? r.startedAt : r.endedAt,
+        asked: Duration(minutes: r.minutes),
+      ));
+    }
+    var from = sorted.first.startedAt;
+    var until = sorted.first.endedAt;
+    for (final r in sorted) {
+      if (r.endedAt.isAfter(until)) until = r.endedAt;
+    }
+    // Out to whole quarter hours, half hours or hours (on this device's
+    // clock), so the clock times beneath line up with the ends.
+    final minutes = until.difference(from).inMinutes;
+    final step = minutes <= 60 ? 15 : (minutes <= 180 ? 30 : 60);
+    DateTime round(DateTime hostTime, {required bool up}) {
+      final local = hostTime.subtract(clockOffset);
+      final midnight = DateTime(local.year, local.month, local.day);
+      final m = local.difference(midnight).inSeconds / 60 / step;
+      return midnight.add(Duration(minutes: (up ? m.ceil() : m.floor()) * step)).add(clockOffset);
+    }
+
+    from = round(from, up: false);
+    until = round(until, up: true);
+    if (!until.isAfter(from)) until = from.add(Duration(minutes: step));
+    return GanttChart(
+      rows: [for (final r in byPerson.values) GuestTimeline(member: r.member, meetings: r.spans)],
+      from: from,
+      until: until,
+      clockOffset: clockOffset,
+      selfId: own ? null : selfId,
+      visibleRows: 6,
+      followNewest: false,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -832,33 +967,45 @@ class _DayCard extends StatelessWidget {
               textBaseline: TextBaseline.alphabetic,
               children: [
                 Text(fmtRelativeDay(day, DateTime.now()), style: T.headline.copyWith(fontSize: 18)),
-                const Spacer(),
-                Text(
-                  '${meetings.length} meeting${meetings.length == 1 ? '' : 's'} · ${fmtElapsed(total)}',
-                  style: T.caption,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '${meetings.length} meeting${meetings.length == 1 ? '' : 's'} · ${fmtElapsed(total)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: T.caption,
+                  ),
                 ),
               ],
             ),
           ),
-          Glass(
-            radius: 24,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Column(
-              children: [
-                for (var i = 0; i < meetings.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
-                  _TimelineRow(
-                    record: meetings[i],
-                    own: own,
-                    isMe: !own && meetings[i].guestId == selfId,
-                    showPerson: showPerson,
-                    showRoom: showRoom,
-                    localTime: localTime,
-                  ),
+          if (gantt)
+            Glass(
+              radius: 24,
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+              child: _chart(),
+            )
+          else
+            Glass(
+              radius: 24,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Column(
+                children: [
+                  for (var i = 0; i < meetings.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
+                    _TimelineRow(
+                      record: meetings[i],
+                      own: own,
+                      isMe: !own && meetings[i].guestId == selfId,
+                      showPerson: showPerson,
+                      showRoom: showRoom,
+                      localTime: localTime,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
         ],
       ),
     );

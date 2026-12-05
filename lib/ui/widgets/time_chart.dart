@@ -73,79 +73,27 @@ class GuestTimeline {
   }
 }
 
-/// The admin's available time as a timeline (a Gantt chart): the window
-/// runs left to right with clock times beneath, each guest who has met the
-/// admin gets a row, and each meeting is a bar from when it started to when
-/// it ended. Time past what the guest asked for is warm; time they asked for
-/// but didn't use is a faint ghost. The meeting in progress grows live, and
-/// a line marks now. Tap a row for its numbers.
+/// The admin's available time as a timeline (a [GanttChart]): each guest
+/// who has met the admin gets a row, the meeting in progress grows live,
+/// and a line marks now.
 /// Admin only: it's meeting history, which guests don't see.
-class GuestTimeChart extends StatefulWidget {
+class GuestTimeChart extends StatelessWidget {
   const GuestTimeChart({super.key, required this.st, required this.session});
   final RoomState st;
   final RoomSession session;
 
   @override
-  State<GuestTimeChart> createState() => _GuestTimeChartState();
-}
-
-class _GuestTimeChartState extends State<GuestTimeChart> {
-  /// The row whose numbers are shown, by member id.
-  String? _picked;
-
-  static const double _rowHeight = 30;
-  static const double _bar = 12;
-  static const double _labelWidth = 72;
-  static const double _axisHeight = 22;
-
-  /// More guests than this scroll within the chart, keeping the card short.
-  static const int _visibleRows = 4;
-
-  /// The rows, when they scroll. Kept at the newest (bottom) row as guests
-  /// are added, unless scrolled up to look at earlier ones.
-  final ScrollController _rows = ScrollController();
-  bool _followNewest = true;
-  double _rowsHeight = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _rows.addListener(() {
-      if (!_rows.hasClients) return;
-      final p = _rows.position;
-      _followNewest = p.pixels >= p.maxScrollExtent - 2;
-    });
-  }
-
-  @override
-  void dispose() {
-    _rows.dispose();
-    super.dispose();
-  }
-
-  /// After a guest is added (or on first show), scroll to the newest row.
-  void _keepNewestInView(double rowsHeight) {
-    if (rowsHeight == _rowsHeight) return;
-    _rowsHeight = rowsHeight;
-    if (!_followNewest) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _rows.hasClients) _rows.jumpTo(_rows.position.maxScrollExtent);
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final active = widget.st.active;
-    final startedAt = active?.startedAt;
+    final startedAt = st.active?.startedAt;
     return TickBuilder(
         // During a meeting, every second — lined up with the moment it
         // started, so its running time counts up second by second, in step
         // with the clock. Otherwise only the "now" line moves; slowly is fine.
         interval: Duration(seconds: startedAt == null ? 30 : 1),
-        alignTo: startedAt == null ? null : widget.session.toLocal(startedAt),
+        alignTo: startedAt == null ? null : session.toLocal(startedAt),
         builder: (context) {
-          final now = widget.session.now();
-          final rows = GuestTimeline.of(widget.st, now);
+          final now = session.now();
+          final rows = GuestTimeline.of(st, now);
           final total = rows.fold<Duration>(Duration.zero, (sum, g) => sum + g.taken);
           return Glass(
             radius: 28,
@@ -166,12 +114,35 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                if (rows.isEmpty) _empty() else _chart(context, rows, now),
+                if (rows.isEmpty) _empty() else _chart(rows, now),
               ],
             ),
           );
         },
       );
+  }
+
+  Widget _chart(List<GuestTimeline> rows, DateTime now) {
+    // The window, stretched to fit a meeting that started early or ran over.
+    final windowEnd = st.availableUntil;
+    var start = st.availableFrom;
+    var end = windowEnd;
+    for (final r in rows) {
+      for (final m in r.meetings) {
+        if (m.start.isBefore(start)) start = m.start;
+        if (m.end.isAfter(end)) end = m.end;
+      }
+    }
+    final showNow = !now.isBefore(start) && !now.isAfter(end) && !st.hasEnded(now) || st.active != null;
+    return GanttChart(
+      rows: rows,
+      from: start,
+      until: end,
+      windowEnd: end.isAfter(windowEnd) ? windowEnd : null,
+      now: showNow ? now : null,
+      clockOffset: session.clockOffset,
+      selfId: session.selfId,
+    );
   }
 
   Widget _empty() => SizedBox(
@@ -187,7 +158,7 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
                   alignment: Alignment(-1 + 2 * from / (1 - width), 0),
                   widthFactor: width,
                   child: Container(
-                    height: _bar,
+                    height: GanttChart.barHeight,
                     decoration: BoxDecoration(
                       color: Palette.mint.withValues(alpha: 0.06),
                       borderRadius: BorderRadius.circular(4),
@@ -214,33 +185,119 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
           ],
         ),
       );
+}
 
-  Widget _chart(BuildContext context, List<GuestTimeline> rows, DateTime now) {
-    final st = widget.st;
-    final s = widget.session;
+/// Meetings as a Gantt chart: time runs left to right with clock times
+/// beneath, each person gets a row, and each meeting is a bar from when it
+/// started to when it ended. Time past what was asked for is warm; time
+/// asked for but not used is a faint ghost. Tap a row for its numbers.
+///
+/// Used live in the room ([GuestTimeChart]) and for past days in the
+/// meeting history.
+class GanttChart extends StatefulWidget {
+  const GanttChart({
+    super.key,
+    required this.rows,
+    required this.from,
+    required this.until,
+    this.windowEnd,
+    this.now,
+    this.clockOffset = Duration.zero,
+    this.selfId,
+    this.visibleRows = 4,
+    this.followNewest = true,
+  });
+
+  /// One per person, in the order they're drawn; at least one.
+  final List<GuestTimeline> rows;
+
+  /// The time shown, left to right (host clock).
+  final DateTime from;
+  final DateTime until;
+
+  /// Where the admin's available time ended, when meetings ran past it.
+  final DateTime? windowEnd;
+
+  /// Marks now with a line, when given.
+  final DateTime? now;
+
+  /// Host clock minus this device's: times are labelled in this device's.
+  final Duration clockOffset;
+
+  /// This device's member id: their row reads "You".
+  final String? selfId;
+
+  /// More rows than this scroll within the chart, keeping it short.
+  final int visibleRows;
+
+  /// Keep the newest (bottom) row in view as rows are added, unless scrolled
+  /// up to look at earlier ones. Otherwise the chart starts at the top.
+  final bool followNewest;
+
+  static const double barHeight = 12;
+
+  @override
+  State<GanttChart> createState() => _GanttChartState();
+}
+
+class _GanttChartState extends State<GanttChart> {
+  /// The row whose numbers are shown, by member id.
+  String? _picked;
+
+  static const double _rowHeight = 30;
+  static const double _labelWidth = 72;
+  static const double _axisHeight = 22;
+
+  /// The rows, when they scroll.
+  final ScrollController _rows = ScrollController();
+  late bool _followNewest = widget.followNewest;
+  double _rowsHeight = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _rows.addListener(() {
+      if (!_rows.hasClients || !widget.followNewest) return;
+      final p = _rows.position;
+      _followNewest = p.pixels >= p.maxScrollExtent - 2;
+    });
+  }
+
+  @override
+  void dispose() {
+    _rows.dispose();
+    super.dispose();
+  }
+
+  DateTime _toLocal(DateTime hostTime) => hostTime.subtract(widget.clockOffset);
+
+  /// After a row is added (or on first show), scroll to the newest row.
+  void _keepNewestInView(double rowsHeight) {
+    if (rowsHeight == _rowsHeight) return;
+    _rowsHeight = rowsHeight;
+    if (!_followNewest) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _rows.hasClients) _rows.jumpTo(_rows.position.maxScrollExtent);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final start = widget.from;
+    final end = widget.until;
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
-
-    // The window, stretched to fit a meeting that started early or ran over.
-    final window = (start: st.availableFrom, end: st.availableUntil);
-    var start = window.start;
-    var end = window.end;
-    for (final r in rows) {
-      for (final m in r.meetings) {
-        if (m.start.isBefore(start)) start = m.start;
-        if (m.end.isAfter(end)) end = m.end;
-      }
-    }
     final span = max(1, end.difference(start).inSeconds).toDouble();
-    final showNow = !now.isBefore(start) && !now.isAfter(end) && !st.hasEnded(now) || st.active != null;
 
     final picked = rows.where((g) => g.member.id == _picked).firstOrNull ??
         rows.where((g) => g.live).firstOrNull ??
         rows.last;
     final longest = rows.reduce((a, b) => b.taken > a.taken ? b : a);
+    final visible = widget.visibleRows;
     final rowsHeight = rows.length * _rowHeight;
-    final scrolls = rows.length > _visibleRows;
-    // The visible part: up to four rows; the rest scroll within it.
-    final plotHeight = scrolls ? _visibleRows * _rowHeight : rowsHeight;
+    final scrolls = rows.length > visible;
+    // The visible part: up to [visible] rows; the rest scroll within it.
+    final plotHeight = scrolls ? visible * _rowHeight : rowsHeight;
     if (scrolls) _keepNewestInView(rowsHeight);
 
     return Column(
@@ -251,8 +308,9 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
           child: LayoutBuilder(builder: (context, box) {
             final plotWidth = max(1.0, box.maxWidth - _labelWidth);
             double x(DateTime t) => _labelWidth + plotWidth * (t.difference(start).inSeconds / span);
-            final ticks = _ticks(start, end, s.clockOffset, maxTicks: max(2, (plotWidth / 58).floor()));
-            final nowX = showNow ? x(now) : null;
+            final ticks = _ticks(start, end, widget.clockOffset, maxTicks: max(2, (plotWidth / 58).floor()));
+            final now = widget.now;
+            final windowEnd = widget.windowEnd;
             return Stack(
               clipBehavior: Clip.none,
               children: [
@@ -263,8 +321,8 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
                       ticks: [for (final t in ticks) x(t)],
                       plotLeft: _labelWidth,
                       plotHeight: plotHeight,
-                      windowEnd: end.isAfter(window.end) ? x(window.end) : null,
-                      now: nowX,
+                      windowEnd: windowEnd == null ? null : x(windowEnd),
+                      now: now == null ? null : x(now),
                       grid: Palette.mint,
                       over: Palette.spent,
                     ),
@@ -292,12 +350,12 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
                                   key: ValueKey(row.member.id),
                                   row: row,
                                   // Rows draw in one after another (a long list soon catches up).
-                                  index: min(i, _visibleRows + 2),
+                                  index: min(i, visible + 2),
                                   x: x,
                                   plotLeft: _labelWidth,
                                   plotRight: box.maxWidth,
-                                  barHeight: _bar,
-                                  isMe: row.member.id == s.selfId,
+                                  barHeight: GanttChart.barHeight,
+                                  isMe: row.member.id == widget.selfId,
                                   picked: identical(row, picked) && rows.length > 1,
                                   // Direct labels only where the story is: the live bar and the longest.
                                   label: row.live || identical(row, longest),
@@ -320,7 +378,7 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
                     width: 60,
                     top: plotHeight + 5,
                     child: Text(
-                      _tickLabel(s.toLocal(t), first: i == 0, previous: i == 0 ? null : s.toLocal(ticks[i - 1]), use24h: use24h),
+                      _tickLabel(_toLocal(t), first: i == 0, previous: i == 0 ? null : _toLocal(ticks[i - 1]), use24h: use24h),
                       textAlign: x(t) + 30 > box.maxWidth ? TextAlign.right : TextAlign.center,
                       style: T.caption.copyWith(fontSize: 10.5, fontFeatures: T.tabular),
                     ),
@@ -330,7 +388,7 @@ class _GuestTimeChartState extends State<GuestTimeChart> {
           }),
         ),
         const SizedBox(height: 10),
-        _Detail(row: picked, session: s, use24h: use24h, isMe: picked.member.id == s.selfId),
+        _Detail(row: picked, toLocal: _toLocal, use24h: use24h, isMe: picked.member.id == widget.selfId),
       ],
     );
   }
@@ -688,9 +746,9 @@ String _short(Duration d) => d.inSeconds < 60 ? fmtElapsed(d) : fmtMinutes((d.in
 
 /// The picked row's numbers, under the chart, with the key to the colours.
 class _Detail extends StatelessWidget {
-  const _Detail({required this.row, required this.session, required this.use24h, required this.isMe});
+  const _Detail({required this.row, required this.toLocal, required this.use24h, required this.isMe});
   final GuestTimeline row;
-  final RoomSession session;
+  final DateTime Function(DateTime hostTime) toLocal;
   final bool use24h;
   final bool isMe;
 
@@ -702,8 +760,8 @@ class _Detail extends StatelessWidget {
     final under = diff.inSeconds < -30;
     final one = g.meetings.length == 1 ? g.meetings.single : null;
     final text = [
-      if (one != null && one.live) 'Since ${fmtTime(session.toLocal(one.start), use24h: use24h)}'
-      else if (one != null) fmtTimeRange(session.toLocal(one.start), session.toLocal(one.end), use24h: use24h)
+      if (one != null && one.live) 'Since ${fmtTime(toLocal(one.start), use24h: use24h)}'
+      else if (one != null) fmtTimeRange(toLocal(one.start), toLocal(one.end), use24h: use24h)
       else '${g.meetings.length} meetings',
       g.live ? '${fmtElapsed(g.taken)} so far' : 'took ${fmtElapsed(g.taken)}',
       'asked ${fmtElapsed(g.asked)}',
