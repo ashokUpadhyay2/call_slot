@@ -98,8 +98,10 @@ lock for a trusted office, not real security.
   leave the queue.
 - **History.** Every completed meeting is saved on the admin's device
   (`MeetingLog`), across rooms and days, and stays there: it's never sent to
-  guests (the host refuses `get_history`). Each guest's device keeps a
-  history of only that guest's own meetings.
+  guests (the host refuses `get_history`). So is every room the admin opens
+  (`RoomLog`), so a room no one joined is still in the history once it
+  closes. Each guest's device keeps a history of only that guest's own
+  meetings.
 - **Resilient.** Guests reconnect automatically. The host saves the room to
   disk and can resume it after an app restart (the lobby shows a "Resume" card).
 - **Fallback.** If mDNS is blocked on your network, use "Join by address" (the
@@ -140,7 +142,8 @@ lock for a trusted office, not real security.
    period (today, last 7/30 days, or picked dates), by how meetings went
    (ran over, finished early, next meeting planned) and sets the order;
    **Export CSV** shares exactly what's shown as a spreadsheet-ready file. The home screen's **Room
-   history** lists the rooms you've had meetings in; tap one for its timeline.
+   history** lists the rooms you've had meetings in, and rooms you opened that
+   no one joined ("No one joined · 2:00 – 2:45 PM"); tap one for its timeline.
    Guests never see the admin's history or the timeline; their own
    meetings are kept on their device, so from the lobby they have a history
    of just those, without signing in.
@@ -149,11 +152,11 @@ lock for a trusted office, not real security.
 
 ```
 lib/
-  core/          room_engine.dart (pure queue rules), meeting_log, admin_auth
+  core/          room_engine.dart (pure queue rules), meeting_log, room_log, admin_auth
                  (built-in admin credentials), history_export (filters, CSV),
                  format, ids
   models/        Member, QueueEntry, SwapRequest, RoomState, RoomEvent,
-                 MeetingRecord
+                 MeetingRecord, RoomRecord
   net/           host_session, client_session, discovery, net_utils,
                  room_link (Wi-Fi or Bluetooth connection), ble/ (Bluetooth
                  host, central, wire format)

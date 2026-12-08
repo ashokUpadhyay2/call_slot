@@ -10,8 +10,10 @@ import '../../app.dart' show rootOverlay;
 import '../../app_controller.dart';
 import '../../core/format.dart';
 import '../../core/history_export.dart';
+import '../../core/room_log.dart';
 import '../../models/meeting_record.dart';
 import '../../models/member.dart';
+import '../../models/room_record.dart';
 import '../../net/room_session.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/avatar.dart';
@@ -29,8 +31,8 @@ import '../widgets/transitions.dart';
 /// (who met when, and for how long), like the room's live timeline.
 ///
 /// Always this device's own history. The admin sees every meeting they ran
-/// (every room, every day) and can plan anyone's next meeting from here; a
-/// guest sees only the meetings they had. A room's history is never sent to
+/// (every room, every day), and the rooms they opened that no one met in;
+/// a guest sees only the meetings they had. A room's history is never sent to
 /// guests, so they only reach this from the lobby.
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key, this.session, this.room});
@@ -47,6 +49,9 @@ class HistoryScreen extends StatefulWidget {
 
 /// Someone meetings can be filtered by.
 typedef _Person = ({String key, String name, String avatarId, int count, bool isMe});
+
+/// What a filter would show: meetings, and rooms no one met in.
+typedef _Preview = ({int meetings, int rooms}) Function(HistoryFilter f);
 
 class _HistoryScreenState extends State<HistoryScreen> {
   final _search = TextEditingController();
@@ -75,7 +80,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   DateTime _localTime(DateTime t) => widget.session?.toLocal(t) ?? t;
 
   /// Opens the filter sheet; [preview] counts what a filter would show.
-  Future<void> _openFilters(int Function(HistoryFilter f) preview) async {
+  Future<void> _openFilters(_Preview preview) async {
     final f = await showGlassSheet<HistoryFilter>(
       context,
       builder: (_) => _FilterSheet(initial: _filter, preview: preview),
@@ -120,13 +125,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: ListenableBuilder(
-        listenable: app.localHistory,
-        builder: (context, _) => _page(context, app.localHistory.records),
+        listenable: Listenable.merge([app.localHistory, app.roomLog]),
+        builder: (context, _) => _page(context, app.localHistory.records, app.emptyRooms),
       ),
     );
   }
 
-  Widget _page(BuildContext context, List<MeetingRecord> records) {
+  /// [emptyRooms]: the admin's rooms that had no meetings, shown on the day
+  /// they were open.
+  Widget _page(BuildContext context, List<MeetingRecord> records, List<RoomRecord> emptyRooms) {
     final app = AppScope.read(context);
     final mq = MediaQuery.of(context);
     final wide = mq.size.width >= 700;
@@ -143,13 +150,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
     String personKey(MeetingRecord r) => personName(r).toLowerCase();
     String roomKey(MeetingRecord r) => r.roomName.trim().toLowerCase();
 
-    // Rooms, most recently used first.
+    // Rooms, most recently used first: a room no one met in by when it was open.
+    final used = [
+      for (final r in records)
+        if (r.roomName.trim().isNotEmpty) (key: roomKey(r), name: r.roomName.trim(), at: r.endedAt),
+      for (final r in emptyRooms)
+        if (r.name.isNotEmpty) (key: r.nameKey, name: r.name, at: r.end),
+    ]..sort((a, b) => b.at.compareTo(a.at));
     final rooms = <String, String>{};
-    for (final r in records) {
-      if (r.roomName.trim().isNotEmpty) rooms.putIfAbsent(roomKey(r), () => r.roomName.trim());
+    for (final u in used) {
+      rooms.putIfAbsent(u.key, () => u.name);
     }
     if (_room != null && !rooms.containsKey(_room)) rooms[_room!] = widget.room?.trim() ?? _room!;
     final inRoom = _room == null ? records : [for (final r in records) if (roomKey(r) == _room) r];
+    final emptyInRoom = _room == null ? emptyRooms : [for (final r in emptyRooms) if (r.nameKey == _room) r];
 
     // People in the chosen room, most recently met first.
     final people = <String, _Person>{};
@@ -181,26 +195,51 @@ class _HistoryScreenState extends State<HistoryScreen> {
             r.meetingWith.toLowerCase().contains(q));
     final shown = [for (final r in inRoom) if (passes(r, _filter)) r]
       ..sort((a, b) => _filter.oldestFirst ? a.startedAt.compareTo(b.startedAt) : b.startedAt.compareTo(a.startedAt));
-    int preview(HistoryFilter f) => inRoom.where((r) => passes(r, f)).length;
 
-    // Group by the day each meeting started.
-    final days = <({DateTime day, List<MeetingRecord> meetings})>[];
+    // A room no one met in has no one to pick and no length: it shows for
+    // its period, and when searched for by name or topic. The admin's own
+    // device kept it, so its times are already this device's.
+    bool roomPasses(RoomRecord r, HistoryFilter f) =>
+        _person == null &&
+        f.length == HistoryLength.any &&
+        f.inPeriod(r.start, now) &&
+        (q.isEmpty || r.nameKey.contains(q) || r.agenda.toLowerCase().contains(q));
+    final shownRooms = [for (final r in emptyInRoom) if (roomPasses(r, _filter)) r];
+    ({int meetings, int rooms}) preview(HistoryFilter f) => (
+          meetings: inRoom.where((r) => passes(r, f)).length,
+          rooms: emptyInRoom.where((r) => roomPasses(r, f)).length,
+        );
+
+    // Group by the day each meeting started, or each room was open.
+    DateTime dayOf(DateTime t) => DateTime(t.year, t.month, t.day);
+    final byDay = <DateTime, ({List<MeetingRecord> meetings, List<RoomRecord> rooms})>{};
     for (final r in shown) {
-      final t = _localTime(r.startedAt);
-      final day = DateTime(t.year, t.month, t.day);
-      if (days.isEmpty || days.last.day != day) days.add((day: day, meetings: []));
-      days.last.meetings.add(r);
+      (byDay[dayOf(_localTime(r.startedAt))] ??= (meetings: [], rooms: [])).meetings.add(r);
     }
+    for (final r in shownRooms) {
+      (byDay[dayOf(r.start)] ??= (meetings: [], rooms: [])).rooms.add(r);
+    }
+    final days = [for (final e in byDay.entries) (day: e.key, meetings: e.value.meetings, rooms: e.value.rooms)]
+      ..sort((a, b) => _filter.oldestFirst ? a.day.compareTo(b.day) : b.day.compareTo(a.day));
 
     final roomTitle = _room == null ? null : rooms[_room];
     final total = inRoom.length;
     final narrowed = shown.length != total;
-    final summary = records.isEmpty
-        ? (own ? 'Meetings you have show up here.' : 'Meetings you complete show up here.')
-        : narrowed
-            ? '${shown.length} of $total meeting${total == 1 ? '' : 's'} shown'
-            : '$total meeting${total == 1 ? '' : 's'} · ${people.length} ${own ? 'admin' : 'guest'}${people.length == 1 ? '' : 's'}'
-                '${roomTitle == null && rooms.length > 1 ? ' · ${rooms.length} rooms' : ''}';
+    final opened = emptyInRoom.length;
+    final String summary;
+    if (records.isEmpty && emptyRooms.isEmpty) {
+      summary = own ? 'Meetings you have show up here.' : 'Meetings you complete show up here.';
+    } else if (total == 0 && opened > 0) {
+      summary = _room != null
+          ? 'No meetings · opened ${opened == 1 ? 'once' : '$opened times'}'
+          : 'No meetings yet · ${rooms.length} room${rooms.length == 1 ? '' : 's'}';
+    } else if (narrowed) {
+      summary = '${shown.length} of $total meeting${total == 1 ? '' : 's'} shown';
+    } else {
+      summary = '$total meeting${total == 1 ? '' : 's'} · ${people.length} ${own ? 'admin' : 'guest'}'
+          '${people.length == 1 ? '' : 's'}'
+          '${roomTitle == null && rooms.length > 1 ? ' · ${rooms.length} rooms' : ''}';
+    }
 
     Widget constrained(Widget child) => Center(
           child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: child),
@@ -226,7 +265,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           icon: CupertinoIcons.line_horizontal_3_decrease,
                           label: 'Filter',
                           badge: _filter.active,
-                          onTap: records.isEmpty ? null : () => _openFilters(preview),
+                          onTap: records.isEmpty && emptyRooms.isEmpty ? null : () => _openFilters(preview),
                         ),
                         const SizedBox(width: 8),
                         KeyedSubtree(
@@ -335,7 +374,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 icon: CupertinoIcons.clock,
                 text: q.isNotEmpty
                     ? 'Nothing matches “${_search.text.trim()}”.'
-                    : records.isEmpty
+                    : records.isEmpty && emptyRooms.isEmpty
                         ? 'No completed meetings yet.'
                         : _filter.active > 0
                             ? 'No meetings match these filters.'
@@ -351,10 +390,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   _DayCard(
                     day: days[i].day,
                     meetings: days[i].meetings,
+                    emptyRooms: days[i].rooms,
+                    nameEmptyRooms: _room == null,
                     own: own,
                     selfId: selfId,
                     showPerson: _person == null,
                     showRoom: _room == null && rooms.length > 1,
+                    oldestFirst: _filter.oldestFirst,
                     localTime: _localTime,
                     gantt: _gantt,
                     clockOffset: widget.session?.clockOffset ?? Duration.zero,
@@ -550,7 +592,7 @@ class _RemovableChip extends StatelessWidget {
 class _FilterSheet extends StatefulWidget {
   const _FilterSheet({required this.initial, required this.preview});
   final HistoryFilter initial;
-  final int Function(HistoryFilter f) preview;
+  final _Preview preview;
 
   @override
   State<_FilterSheet> createState() => _FilterSheetState();
@@ -586,7 +628,7 @@ class _FilterSheetState extends State<_FilterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final count = widget.preview(_f);
+    final (:meetings, :rooms) = widget.preview(_f);
     final custom = _f.period == HistoryPeriod.custom;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -649,7 +691,11 @@ class _FilterSheetState extends State<_FilterSheet> {
             Expanded(
               flex: 2,
               child: PrimaryButton(
-                label: count == 0 ? 'No matches' : 'Show $count meeting${count == 1 ? '' : 's'}',
+                label: meetings > 0
+                    ? 'Show $meetings meeting${meetings == 1 ? '' : 's'}'
+                    : rooms > 0
+                        ? 'Show $rooms room${rooms == 1 ? '' : 's'}'
+                        : 'No matches',
                 height: 52,
                 shimmer: false,
                 onTap: () => Navigator.of(context).pop(_f),
@@ -881,10 +927,13 @@ class _DayCard extends StatelessWidget {
   const _DayCard({
     required this.day,
     required this.meetings,
+    this.emptyRooms = const [],
+    this.nameEmptyRooms = true,
     required this.own,
     required this.selfId,
     required this.showPerson,
     required this.showRoom,
+    this.oldestFirst = false,
     required this.localTime,
     required this.gantt,
     required this.clockOffset,
@@ -892,10 +941,17 @@ class _DayCard extends StatelessWidget {
 
   final DateTime day;
   final List<MeetingRecord> meetings;
+
+  /// Rooms open this day that no one met in.
+  final List<RoomRecord> emptyRooms;
+
+  /// Not narrowed to one room, so name the rooms no one met in.
+  final bool nameEmptyRooms;
   final bool own;
   final String? selfId;
   final bool showPerson;
   final bool showRoom;
+  final bool oldestFirst;
   final DateTime Function(DateTime) localTime;
 
   /// As a Gantt chart rather than a list.
@@ -940,6 +996,30 @@ class _DayCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final total = meetings.fold<Duration>(Duration.zero, (sum, m) => sum + m.actual);
+    final chart = gantt && meetings.isNotEmpty;
+    // One list in time order: the meetings (unless charted) and the rooms
+    // no one met in.
+    final rows = <({DateTime at, Widget row})>[
+      if (!chart)
+        for (final m in meetings)
+          (
+            at: localTime(m.startedAt),
+            row: _TimelineRow(
+              record: m,
+              own: own,
+              isMe: !own && m.guestId == selfId,
+              showPerson: showPerson,
+              showRoom: showRoom,
+              localTime: localTime,
+            ),
+          ),
+      for (final r in emptyRooms) (at: r.start, row: _EmptyRoomRow(room: r, showRoom: nameEmptyRooms)),
+    ]..sort((a, b) => oldestFirst ? a.at.compareTo(b.at) : b.at.compareTo(a.at));
+    final heading = meetings.isNotEmpty
+        ? '${meetings.length} meeting${meetings.length == 1 ? '' : 's'} · ${fmtElapsed(total)}'
+        : emptyRooms.length == 1
+            ? 'No meetings'
+            : '${emptyRooms.length} rooms · no meetings';
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Column(
@@ -955,7 +1035,7 @@ class _DayCard extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    '${meetings.length} meeting${meetings.length == 1 ? '' : 's'} · ${fmtElapsed(total)}',
+                    heading,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.right,
@@ -965,28 +1045,22 @@ class _DayCard extends StatelessWidget {
               ],
             ),
           ),
-          if (gantt)
+          if (chart)
             Glass(
               radius: 24,
               padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
               child: _chart(),
-            )
-          else
+            ),
+          if (chart && rows.isNotEmpty) const SizedBox(height: 10),
+          if (rows.isNotEmpty)
             Glass(
               radius: 24,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: Column(
                 children: [
-                  for (var i = 0; i < meetings.length; i++) ...[
+                  for (var i = 0; i < rows.length; i++) ...[
                     if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
-                    _TimelineRow(
-                      record: meetings[i],
-                      own: own,
-                      isMe: !own && meetings[i].guestId == selfId,
-                      showPerson: showPerson,
-                      showRoom: showRoom,
-                      localTime: localTime,
-                    ),
+                    rows[i].row,
                   ],
                 ],
               ),
@@ -1079,6 +1153,73 @@ class _TimelineRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: T.caption.copyWith(fontSize: 12, color: Palette.sage.withValues(alpha: 0.8)),
                   ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A room the admin opened that no one met in: when it was open, and
+/// whether anyone joined its queue.
+class _EmptyRoomRow extends StatelessWidget {
+  const _EmptyRoomRow({required this.room, required this.showRoom});
+
+  final RoomRecord room;
+
+  /// Not narrowed to this room, so say which room it was.
+  final bool showRoom;
+
+  @override
+  Widget build(BuildContext context) {
+    final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+    final r = room;
+    final status = emptyRoomStatus(r);
+    final meta = [
+      if (showRoom) status,
+      roomOpenTimes(r, use24h: use24h),
+      r.agenda,
+    ].where((x) => x.isNotEmpty).join(' · ');
+    return Container(
+      color: const Color(0x00000000),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 78,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(fmtTime(r.start, use24h: use24h), style: T.callout.copyWith(fontFeatures: T.tabular)),
+                const SizedBox(height: 2),
+                Text(
+                  fmtElapsed(r.end.difference(r.start)),
+                  style: T.caption.copyWith(fontSize: 12, color: Palette.spent, fontFeatures: T.tabular),
+                ),
+              ],
+            ),
+          ),
+          const RoomBadge(size: 34),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  showRoom ? (r.name.isEmpty ? 'Untitled room' : r.name) : status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: T.headline,
+                ),
+                Text(
+                  meta,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: T.caption.copyWith(fontSize: 12, color: Palette.sage.withValues(alpha: 0.8)),
+                ),
               ],
             ),
           ),

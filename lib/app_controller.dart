@@ -14,11 +14,13 @@ import 'core/meeting_log.dart';
 import 'core/notifications.dart';
 import 'core/permission_gate.dart';
 import 'core/push.dart';
+import 'core/room_log.dart';
 import 'core/room_watch.dart';
 import 'core/sounds.dart';
 import 'models/meeting_record.dart';
 import 'models/member.dart';
 import 'models/room_event.dart';
+import 'models/room_record.dart';
 import 'models/room_state.dart';
 import 'models/saved_room.dart';
 import 'net/client_session.dart';
@@ -47,6 +49,19 @@ class AppController extends ChangeNotifier {
 
   /// The history shown from the lobby: meetings I ran, or meetings I had.
   MeetingLog get localHistory => isAdmin ? meetingLog : myMeetings;
+
+  /// Every room this device has opened as admin, so a room shows in history
+  /// even when no one joined it.
+  final RoomLog roomLog = RoomLog();
+
+  /// The admin's rooms that had no meetings, so the meeting history doesn't
+  /// show them, once they're over: not the room open now, nor the one left
+  /// open when the app closed. None for a guest.
+  List<RoomRecord> get emptyRooms {
+    if (!isAdmin) return const [];
+    final open = {_session?.roomId, _resumableRoom?.id};
+    return [for (final r in roomLog.records) if (r.meetings == 0 && !open.contains(r.id)) r];
+  }
 
   /// Rooms the admin has opened before, most recent first.
   List<SavedRoom> savedRooms = const [];
@@ -111,6 +126,7 @@ class AppController extends ChangeNotifier {
   static const _kHosted = 'hosted_room_v1';
   static const _kLog = 'meeting_log_v1';
   static const _kMyMeetings = 'my_meetings_v1';
+  static const _kRoomLog = 'room_log_v1';
   static const _kSavedRooms = 'saved_rooms_v1';
   static const _kMutedAdmins = 'muted_admins_v1';
   static const _kRoomAlerts = 'room_alerts_on';
@@ -437,6 +453,16 @@ class AppController extends ChangeNotifier {
     }
     myMeetings.addListener(() => _prefs.setString(_kMyMeetings, jsonEncode(myMeetings.toJson())));
 
+    final opened = _prefs.getString(_kRoomLog);
+    if (opened != null) {
+      try {
+        roomLog.load(RoomLog.fromJson(jsonDecode(opened) as List).records);
+      } catch (_) {
+        await _prefs.remove(_kRoomLog);
+      }
+    }
+    roomLog.addListener(() => _prefs.setString(_kRoomLog, jsonEncode(roomLog.toJson())));
+
     final rooms = _prefs.getString(_kSavedRooms);
     if (rooms != null) {
       try {
@@ -570,6 +596,9 @@ class AppController extends ChangeNotifier {
       wifiTopics: () => _wifiToShare,
       onWifiTopics: _onSharedWifiTopics,
     );
+    // A room left open when the app closed, given up for this one: it ends now.
+    final left = _resumableRoom;
+    if (left != null && left.id != session.state.id) roomLog.close(left.id, DateTime.now());
     _resumableRoom = null;
     if (restore == null && name.trim().isNotEmpty) {
       await _rememberRoom(SavedRoom(
@@ -701,6 +730,8 @@ class AppController extends ChangeNotifier {
     _seenState = false;
     _lastLinkStatus = null;
     _promptedSwaps.clear();
+    // Ended for everyone: history shows it closing now.
+    if (end && s is HostSession) roomLog.close(s.state.id, DateTime.now());
     notifyListeners();
     await s.close(end: end);
   }
@@ -790,6 +821,8 @@ class AppController extends ChangeNotifier {
       (_session is HostSession && room.id == _session!.roomId);
 
   Future<void> discardResumable() async {
+    final left = _resumableRoom;
+    if (left != null) roomLog.close(left.id, DateTime.now());
     _resumableRoom = null;
     await _prefs.remove(_kHosted);
     notifyListeners();
@@ -862,7 +895,10 @@ class AppController extends ChangeNotifier {
     }
     final st = s?.state;
     if (s == null || st == null) return;
-    if (s is HostSession) _announceOnThisWifi(s);
+    if (s is HostSession) {
+      _announceOnThisWifi(s);
+      _recordRoom(st);
+    }
     if (s is ClientSession) {
       _recordMine(s, st);
       // In the room already: no "they opened a room" alert for it later.
@@ -887,6 +923,10 @@ class AppController extends ChangeNotifier {
 }
 
 extension on AppController {
+  /// Keeps the room being hosted in [roomLog] from the moment it opens, so
+  /// it's in history even if no one joins.
+  void _recordRoom(RoomState st) => roomLog.upsert(RoomRecord.fromState(st, before: roomLog.byId(st.id)));
+
   /// Keeps a guest's own finished meetings (and later edits to them) in
   /// [myMeetings], in this device's clock.
   void _recordMine(ClientSession s, RoomState st) {

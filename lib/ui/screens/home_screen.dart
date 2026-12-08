@@ -10,8 +10,10 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../../app.dart';
 import '../../app_controller.dart';
 import '../../core/format.dart';
+import '../../core/room_log.dart';
 import '../../models/meeting_record.dart';
 import '../../models/member.dart';
+import '../../models/room_record.dart';
 import '../../models/room_state.dart';
 import '../../models/saved_room.dart';
 import '../../net/client_session.dart';
@@ -344,7 +346,10 @@ class _HomeScreenState extends State<HomeScreen> {
                             onForget: _forget,
                           )
                         else
-                          _FirstRoom(again: app.localHistory.records.isNotEmpty, onCreate: _create),
+                          _FirstRoom(
+                            again: app.localHistory.records.isNotEmpty || app.roomLog.records.isNotEmpty,
+                            onCreate: _create,
+                          ),
                         ListenableBuilder(
                           listenable: app.discovery,
                           builder: (context, _) => !_BluetoothHint.shows(app.discovery)
@@ -451,16 +456,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             ListenableBuilder(
-              listenable: app.localHistory,
+              listenable: Listenable.merge([app.localHistory, app.roomLog]),
               builder: (context, _) {
                 final records = app.localHistory.records;
-                if (records.isEmpty) return const SliverToBoxAdapter();
+                final emptyRooms = app.emptyRooms;
+                if (records.isEmpty && emptyRooms.isEmpty) return const SliverToBoxAdapter();
                 return SliverPadding(
                   padding: EdgeInsets.fromLTRB(hPad, 34, hPad, 0),
                   sliver: SliverToBoxAdapter(
                     child: constrained(
-                      _RoomHistory(
+                      RoomHistory(
                         records: records,
+                        emptyRooms: emptyRooms,
                         ownMeetings: !app.isAdmin,
                         onOpen: _history,
                       ),
@@ -1172,11 +1179,21 @@ class _YourRooms extends StatelessWidget {
   }
 }
 
-/// Rooms this device has had meetings in, most recent first: who met there
-/// and when. Each opens that room's timeline.
-class _RoomHistory extends StatelessWidget {
-  const _RoomHistory({required this.records, required this.ownMeetings, required this.onOpen});
+/// Rooms this device has had meetings in, and the admin's rooms no one met
+/// in, most recently used first: who met there and when. Each opens that
+/// room's timeline.
+class RoomHistory extends StatelessWidget {
+  const RoomHistory({
+    super.key,
+    required this.records,
+    this.emptyRooms = const [],
+    required this.ownMeetings,
+    required this.onOpen,
+  });
   final List<MeetingRecord> records;
+
+  /// Rooms the admin opened that had no meetings (see [AppController.emptyRooms]).
+  final List<RoomRecord> emptyRooms;
 
   /// A guest's own meetings (count who they met, not guests).
   final bool ownMeetings;
@@ -1187,13 +1204,24 @@ class _RoomHistory extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    final rooms = <String, ({String name, List<MeetingRecord> meetings})>{};
+    final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+    String label(String name) => name.trim().isEmpty ? 'Untitled room' : name.trim();
+    final rooms = <String, ({String name, List<MeetingRecord> meetings, List<RoomRecord> empty})>{};
     for (final r in records) {
-      final name = r.roomName.trim().isEmpty ? 'Untitled room' : r.roomName.trim();
-      (rooms[name.toLowerCase()] ??= (name: name, meetings: [])).meetings.add(r);
+      final name = label(r.roomName);
+      (rooms[name.toLowerCase()] ??= (name: name, meetings: [], empty: [])).meetings.add(r);
     }
-    final list = rooms.values.toList()
-      ..sort((a, b) => b.meetings.first.endedAt.compareTo(a.meetings.first.endedAt));
+    for (final r in emptyRooms) {
+      final name = label(r.name);
+      (rooms[name.toLowerCase()] ??= (name: name, meetings: [], empty: [])).empty.add(r);
+    }
+    // Last used: its latest meeting, or the latest time it was open.
+    DateTime lastUsed(({String name, List<MeetingRecord> meetings, List<RoomRecord> empty}) g) => [
+          if (g.meetings.isNotEmpty) g.meetings.first.endedAt,
+          for (final r in g.empty) r.end,
+        ].reduce((a, b) => a.isAfter(b) ? a : b);
+    final list = rooms.values.map((g) => (group: g, at: lastUsed(g))).toList()
+      ..sort((a, b) => b.at.compareTo(a.at));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1225,7 +1253,7 @@ class _RoomHistory extends StatelessWidget {
             children: [
               for (var i = 0; i < list.length && i < _shown; i++) ...[
                 if (i > 0) Divider(height: 1, color: Palette.mint.withValues(alpha: 0.08)),
-                _roomRow(list[i].name, list[i].meetings, now),
+                _roomRow(list[i].group.name, list[i].group.meetings, list[i].group.empty, list[i].at, now, use24h),
               ],
             ],
           ),
@@ -1234,13 +1262,19 @@ class _RoomHistory extends StatelessWidget {
     ).animate().fadeIn(duration: 350.ms);
   }
 
-  Widget _roomRow(String name, List<MeetingRecord> meetings, DateTime now) {
+  Widget _roomRow(
+    String name,
+    List<MeetingRecord> meetings,
+    List<RoomRecord> empty,
+    DateTime lastUsed,
+    DateTime now,
+    bool use24h,
+  ) {
     String who(MeetingRecord r) => (ownMeetings ? r.meetingWith : r.guestName).trim();
     final people = <String, String>{};
     for (final r in meetings) {
       if (who(r).isNotEmpty) people.putIfAbsent(who(r).toLowerCase(), () => who(r));
     }
-    final latest = meetings.first;
     final names = people.values.take(3).map((n) => n.split(' ').first).join(', ');
     final more = people.length > 3 ? ' +${people.length - 3}' : '';
     return Pressable(
@@ -1251,11 +1285,14 @@ class _RoomHistory extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(
           children: [
-            AvatarStack(
-              members: [for (final e in people.entries.take(3)) Member(id: e.key, name: e.value)],
-              size: 30,
-              max: 3,
-            ),
+            if (people.isEmpty)
+              const RoomBadge(size: 30)
+            else
+              AvatarStack(
+                members: [for (final e in people.entries.take(3)) Member(id: e.key, name: e.value)],
+                size: 30,
+                max: 3,
+              ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -1263,8 +1300,10 @@ class _RoomHistory extends StatelessWidget {
                 children: [
                   Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.headline),
                   Text(
-                    '${meetings.length} meeting${meetings.length == 1 ? '' : 's'}'
-                    '${names.isEmpty ? '' : ' · ${ownMeetings ? 'with ' : ''}$names$more'}',
+                    meetings.isEmpty
+                        ? _emptyRoomLine(empty, use24h: use24h)
+                        : '${meetings.length} meeting${meetings.length == 1 ? '' : 's'}'
+                            '${names.isEmpty ? '' : ' · ${ownMeetings ? 'with ' : ''}$names$more'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: T.caption,
@@ -1274,7 +1313,7 @@ class _RoomHistory extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Text(
-              fmtRelativeDay(latest.endedAt, now),
+              fmtRelativeDay(lastUsed, now),
               style: T.caption.copyWith(fontSize: 12),
             ),
             const SizedBox(width: 6),
@@ -1284,6 +1323,16 @@ class _RoomHistory extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A room no one met in: "No one joined · 10:00 – 11:00 AM", or "Opened 3
+/// times · no one joined".
+String _emptyRoomLine(List<RoomRecord> rooms, {bool use24h = false}) {
+  if (rooms.length == 1) {
+    return '${emptyRoomStatus(rooms.single)} · ${roomOpenTimes(rooms.single, use24h: use24h)}';
+  }
+  final joined = rooms.any((r) => r.guests > 0);
+  return 'Opened ${rooms.length} times · ${joined ? 'no meetings' : 'no one joined'}';
 }
 
 class _CurrentRoomCard extends StatelessWidget {

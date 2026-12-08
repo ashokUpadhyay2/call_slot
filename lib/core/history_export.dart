@@ -77,11 +77,15 @@ class HistoryFilter {
     };
   }
 
+  /// Something that started at [start] (this device's time) is in the period.
+  bool inPeriod(DateTime start, DateTime now) {
+    final (start: s0, :end) = range(now);
+    return (s0 == null || !start.isBefore(s0)) && (end == null || start.isBefore(end));
+  }
+
   /// [r] passes, with its start in this device's time as [start].
   bool matches(MeetingRecord r, DateTime start, DateTime now) {
-    final (start: s0, :end) = range(now);
-    if (s0 != null && start.isBefore(s0)) return false;
-    if (end != null && !start.isBefore(end)) return false;
+    if (!inPeriod(start, now)) return false;
     final asked = Duration(minutes: r.minutes);
     return switch (length) {
       HistoryLength.any => true,
