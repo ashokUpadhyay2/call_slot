@@ -29,8 +29,10 @@ app (temporary, until a proper scheme is decided):
 |---|---|
 | `admin` | `CallSlot@123` |
 
-Admins also enter the name guests will see. To use different credentials,
-override them at build time instead of editing code:
+There's one sign-in screen for everyone, with no guest/admin switch: a name,
+then the admin username and password. Guests leave those two empty; an admin
+fills them in, and their name is the one guests see. To use different
+credentials, override them at build time instead of editing code:
 
 ```bash
 flutter run --dart-define=ADMIN_USERNAME=priya --dart-define=ADMIN_PASSWORD=something-else
@@ -167,7 +169,7 @@ lib/
                  swipe-to-complete, time chart (meetings timeline),
                  flight (card flying into "Completed"), island toasts,
                  animated queue, ripples, transitions…
-  ui/screens/    welcome (guest / admin login), home (lobby), room,
+  ui/screens/    welcome (one sign-in: name, optional admin login), home (lobby), room,
                  meeting history, "you're up" overlay
   ui/sheets/     create room + availability, join queue, swaps, next meeting,
                  invite, profile…

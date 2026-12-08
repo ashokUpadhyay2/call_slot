@@ -213,7 +213,7 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (action) {
       case 'admin':
         await Navigator.of(context).push(
-          LiquidPageRoute(builder: (_) => const OnboardingScreen(startAsAdmin: true, canGoBack: true)),
+          LiquidPageRoute(builder: (_) => const OnboardingScreen(adminLogin: true, canGoBack: true)),
         );
       case 'logout':
         if (app.session is HostSession) {

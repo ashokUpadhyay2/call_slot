@@ -8,24 +8,30 @@ import '../../theme/app_theme.dart';
 import '../widgets/buttons.dart';
 import '../widgets/common.dart';
 import '../widgets/glass.dart';
-import '../widgets/liquid_selector.dart';
 import '../widgets/transitions.dart';
 import 'home_screen.dart';
 
-/// First screen: join as a guest with just a name, or sign in as an admin.
+/// First screen, one form for everyone: a name, and the admin username and
+/// password for whoever was given them. With those filled in it signs in
+/// as the admin; left empty, it carries on as a guest.
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, this.startAsAdmin = false, this.canGoBack = false});
+  const OnboardingScreen({super.key, this.adminLogin = false, this.canGoBack = false});
 
-  /// Open on the admin tab (e.g. "Admin login" from a guest's profile).
-  final bool startAsAdmin;
+  /// Opened from "Admin login" on a guest's profile: the name is already
+  /// there, so start in the username field.
+  final bool adminLogin;
   final bool canGoBack;
+
+  /// Builds the lobby, where signing in leads. Tests swap in a stand-in: the
+  /// real one starts looking for rooms on the network.
+  @visibleForTesting
+  static WidgetBuilder debugLobby = (_) => const HomeScreen();
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
-  late UserRole _role = widget.startAsAdmin ? UserRole.admin : UserRole.guest;
   final _name = TextEditingController();
   final _username = TextEditingController();
   final _password = TextEditingController();
@@ -47,26 +53,27 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
-  bool get _valid => switch (_role) {
-        UserRole.guest => _name.text.trim().length >= 2,
-        UserRole.admin =>
-          _name.text.trim().length >= 2 && _username.text.trim().isNotEmpty && _password.text.isNotEmpty,
-      };
+  /// Anything typed into the admin fields means signing in as the admin.
+  bool get _asAdmin => _username.text.trim().isNotEmpty || _password.text.isNotEmpty;
+
+  bool get _valid =>
+      _name.text.trim().length >= 2 &&
+      (!_asAdmin || (_username.text.trim().isNotEmpty && _password.text.isNotEmpty));
 
   Future<void> _continue() async {
     if (!_valid || _busy) return;
     FocusScope.of(context).unfocus();
     final app = AppScope.read(context);
+    final asAdmin = _asAdmin;
     setState(() {
       _busy = true;
       _error = null;
     });
     String? error;
-    switch (_role) {
-      case UserRole.guest:
-        await app.continueAsGuest(_name.text);
-      case UserRole.admin:
-        error = await app.loginAdmin(name: _name.text, username: _username.text, password: _password.text);
+    if (asAdmin) {
+      error = await app.loginAdmin(name: _name.text, username: _username.text, password: _password.text);
+    } else {
+      await app.continueAsGuest(_name.text);
     }
     if (!mounted) return;
     if (error != null) {
@@ -79,13 +86,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       return;
     }
     HapticFeedback.mediumImpact();
-    Navigator.of(context).pushAndRemoveUntil(LiquidPageRoute(builder: (_) => const HomeScreen()), (_) => false);
+    Navigator.of(context).pushAndRemoveUntil(LiquidPageRoute(builder: OnboardingScreen.debugLobby), (_) => false);
   }
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 700;
-    final label = _role == UserRole.guest ? 'Continue as guest' : 'Log in';
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 700;
+    // Shorter phones: a smaller logo keeps the button above the fold.
+    final compact = !wide && size.height < 820;
+    final asAdmin = _asAdmin;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: BackdropGroup(child: SafeArea(
@@ -100,8 +110,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   child: Column(
                     children: [
                       SizedBox(height: wide ? 40 : 8),
-                      PaletteLogo(width: wide ? 170 : 120, animateIn: false),
-                      const SizedBox(height: 20),
+                      PaletteLogo(width: wide ? 170 : (compact ? 96 : 120), animateIn: false),
+                      SizedBox(height: compact ? 16 : 20),
                       Text('Call Slot', style: T.largeTitle.copyWith(fontSize: 40)),
                       const SizedBox(height: 8),
                       Text(
@@ -109,32 +119,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         textAlign: TextAlign.center,
                         style: T.body.copyWith(color: Palette.mint.withValues(alpha: 0.7)),
                       ),
-                      const SizedBox(height: 26),
-                      LiquidSelector<UserRole>(
-                        values: UserRole.values,
-                        selected: _role,
-                        label: (r) => r == UserRole.guest ? 'Guest' : 'Admin',
-                        onChanged: (r) => setState(() {
-                          _role = r;
-                          _error = null;
-                        }),
-                      ),
-                      const SizedBox(height: 14),
+                      SizedBox(height: compact ? 20 : 26),
                       Glass(
                         radius: 32,
                         padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
-                        child: AnimatedSize(
-                          duration: const Duration(milliseconds: 420),
-                          curve: Curves.easeOutCubic,
-                          alignment: Alignment.topCenter,
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 320),
-                            child: KeyedSubtree(
-                              key: ValueKey(_role),
-                              child: _role == UserRole.guest ? _guestForm() : _loginForm(),
-                            ),
-                          ),
-                        ),
+                        child: _form(),
                       ),
                       AnimatedSize(
                         duration: const Duration(milliseconds: 300),
@@ -153,8 +142,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       ),
                       const SizedBox(height: 10),
                       PrimaryButton(
-                        label: label,
-                        icon: _role == UserRole.guest ? CupertinoIcons.arrow_right : CupertinoIcons.lock_open_fill,
+                        label: asAdmin ? 'Log in as admin' : 'Continue as guest',
+                        icon: asAdmin ? CupertinoIcons.lock_open_fill : CupertinoIcons.arrow_right,
                         busy: _busy,
                         onTap: _valid ? _continue : null,
                       ),
@@ -189,46 +178,29 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   void _changed(String _) => setState(() => _error = null);
 
-  Widget _guestForm() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('WHAT SHOULD WE CALL YOU?', style: T.overline),
-          const SizedBox(height: 10),
-          GlassField(
-            controller: _name,
-            hint: 'Your name',
-            icon: CupertinoIcons.person_fill,
-            textCapitalization: TextCapitalization.words,
-            textInputAction: TextInputAction.done,
-            maxLength: 32,
-            onChanged: _changed,
-            onSubmitted: (_) => _continue(),
-          ),
-          const SizedBox(height: 10),
-          Text('No sign-in needed. Find a room nearby and join its queue.', style: T.caption),
-        ],
-      );
-
-  Widget _loginForm() => AutofillGroup(
+  Widget _form() => AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('ADMIN LOGIN', style: T.overline),
+            Text('WHAT SHOULD WE CALL YOU?', style: T.overline),
             const SizedBox(height: 10),
             GlassField(
               controller: _name,
-              hint: 'Your name (shown to guests)',
+              hint: 'Your name',
               icon: CupertinoIcons.person_fill,
               textCapitalization: TextCapitalization.words,
               textInputAction: TextInputAction.next,
               maxLength: 32,
               onChanged: _changed,
             ),
+            const SizedBox(height: 22),
+            Text('ADMIN LOGIN · OPTIONAL', style: T.overline),
             const SizedBox(height: 10),
             GlassField(
               controller: _username,
               hint: 'Username',
               icon: CupertinoIcons.person_crop_circle,
+              autofocus: widget.adminLogin,
               textCapitalization: TextCapitalization.none,
               textInputAction: TextInputAction.next,
               autofillHints: const [AutofillHints.username],
@@ -247,7 +219,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               onSubmitted: (_) => _continue(),
             ),
             const SizedBox(height: 10),
-            Text('Admins create rooms, start meetings and mark them complete.', style: T.caption),
+            Text('Only if you were given an admin login. Guests leave these empty.', style: T.caption),
           ],
         ),
       );
