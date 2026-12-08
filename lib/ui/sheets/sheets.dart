@@ -1521,6 +1521,119 @@ class EntryActionsSheet extends StatelessWidget {
 }
 
 // -----------------------------------------------------------------------------
+// Someone outside the queue, for the admin
+
+/// The admin tapped someone who isn't waiting in line: in the room but not
+/// in the queue, or in the completed list. They can be called in, straight
+/// into a meeting when none is in progress, otherwise next (see
+/// [RoomEngine.pullMinutes]). Pops 'pull', 'availability' or nothing.
+class MemberActionsSheet extends StatelessWidget {
+  const MemberActionsSheet({super.key, required this.member, required this.session, this.met});
+  final Member member;
+  final RoomSession session;
+
+  /// Their meeting that was tapped in the completed list, if it was.
+  final QueueEntry? met;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: session,
+        builder: (context, _) {
+          final st = session.state;
+          if (st == null) return const SizedBox(height: 120);
+          final now = session.now();
+          final first = member.firstName;
+          final here = st.online.any((m) => m.id == member.id);
+          final current = st.entryOf(member.id);
+          final inMeeting = current?.isActive ?? false;
+          final active = st.active;
+          final alreadyNext = active != null && current != null && st.waiting.firstOrNull?.id == current.id;
+          final minutes = RoomEngine.pullMinutes(st, member.id, now);
+          final noTime = current == null && minutes < RoomEngine.minMinutes;
+          final canPull = here && !inMeeting && !alreadyNext && !noTime;
+          final back = st.completed.any((e) => e.member.id == member.id);
+          final last = met ?? st.completed.where((e) => e.member.id == member.id).firstOrNull;
+          final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
+          final status = inMeeting
+              ? 'In a meeting with you now'
+              : current != null
+                  ? '#${st.positionOf(member.id)} in line · ${fmtMinutes(current.minutes)}'
+                  : here
+                      ? 'In the room, not in line'
+                      : 'Not in the room right now';
+          final String? why = !here
+              ? '$first needs to be in the room to be called in.'
+              : inMeeting
+                  ? null
+                  : alreadyNext
+                      ? '$first is next, right after ${active.member.firstName}.'
+                      : noTime
+                          ? 'Your available time is booked up. Extend it to call $first in.'
+                          : active == null
+                              ? 'Starts a ${fmtMinutes(minutes)} meeting with $first now, ahead of anyone waiting. '
+                                  'They’ll get a notification.'
+                              : '$first goes in next, as soon as your meeting with ${active.member.firstName} ends. '
+                                  'They’ll get a notification.';
+          final again = back ? 'back in' : 'in';
+          final actions = [
+            if (canPull)
+              SheetAction(
+                'pull',
+                active == null ? CupertinoIcons.play_circle : CupertinoIcons.arrow_up_circle,
+                switch ((active == null, current != null)) {
+                  (true, true) => 'Start their meeting now',
+                  (true, false) => 'Call $first $again now',
+                  (false, true) => 'Move them up next',
+                  (false, false) => 'Call $first $again next',
+                },
+              ),
+            if (here && noTime)
+              const SheetAction('availability', CupertinoIcons.calendar_badge_plus, 'Change my availability'),
+          ];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Avatar(member: member, size: 54, online: here),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(member.name, style: T.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 2),
+                        Text(status, style: T.caption),
+                        if (last != null && last.actual != null)
+                          Text(
+                            'Met at ${fmtTime(session.toLocal(last.startedAt!), use24h: use24h)} · '
+                            'took ${fmtElapsed(last.actual!)}'
+                            '${last.note.isEmpty ? '' : ' · ${last.note}'}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: T.caption,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (why != null) ...[
+                const SizedBox(height: 12),
+                Text(why, style: T.caption),
+              ],
+              if (actions.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                _ActionList(actions),
+              ] else
+                const SizedBox(height: 8),
+            ],
+          );
+        },
+      );
+}
+
+// -----------------------------------------------------------------------------
 // Room menu
 
 class RoomMenuSheet extends StatelessWidget {
@@ -1633,12 +1746,23 @@ class PeopleSheet extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _SheetTitle('In the room', '${st.online.length} connected right now'),
+          _SheetTitle(
+            'In the room',
+            session.isHost && st.online.length > 1
+                ? '${st.online.length} connected right now · tap someone to call them in'
+                : '${st.online.length} connected right now',
+          ),
           const SizedBox(height: 16),
           for (var i = 0; i < st.online.length; i++)
             Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
+                  child: Pressable(
+                    // The admin can call anyone else in (see MemberActionsSheet).
+                    onTap: session.isHost && st.online[i].id != session.selfId
+                        ? () => Navigator.of(context).pop(st.online[i])
+                        : null,
+                    pressedScale: 0.97,
+                    child: Row(
                     children: [
                       Avatar(member: st.online[i], size: 46, online: true),
                       const SizedBox(width: 12),
@@ -1660,8 +1784,11 @@ class PeopleSheet extends StatelessWidget {
                         ),
                       ),
                       if (st.online[i].id == st.host.id)
-                        const Tag('ADMIN', icon: CupertinoIcons.star_fill),
+                        const Tag('ADMIN', icon: CupertinoIcons.star_fill)
+                      else if (session.isHost)
+                        Icon(CupertinoIcons.chevron_right, size: 14, color: Palette.sage.withValues(alpha: 0.6)),
                     ],
+                  ),
                   ),
                 )
                 .animate(delay: (50 * i).ms)

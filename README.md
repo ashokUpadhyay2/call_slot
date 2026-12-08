@@ -224,10 +224,15 @@ flutter test integration_test/guest_tour_test.dart -d <device-id> --dart-define=
   their public internet address. A Wi-Fi with several internet lines has
   several addresses, so each phone keeps up to 4 per Wi-Fi, and phones that
   meet in a room on the same Wi-Fi pass theirs to each other (`WifiTopics`:
-  the room's `/info` and the guest's hello, never over Bluetooth). Changing
+  the room's `/info` and the guest's hello, never over Bluetooth). The Worker
+  remembers which phones (by Firebase Installation ID) listen on which
+  network, in a Cloudflare D1 database (free), and sends each one the alert
+  directly: that arrives in a second or two. It also sends to the network's
+  FCM topic as a backup, which can take a minute. Changing
   it: `cd push-server`, `npm test`,
   `npx wrangler deploy`; its secrets live in Cloudflare only (see
-  `push-server/wrangler.toml`).
+  `push-server/wrangler.toml`). A new table goes in `migrations/`, applied
+  with `npx wrangler d1 migrations apply call-slot-alerts --remote`.
 
 - **The room in the background.** On **Android**, an open room keeps running
   while the admin's app is in the background or the screen is off: a

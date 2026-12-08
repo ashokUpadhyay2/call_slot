@@ -6,7 +6,10 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -16,6 +19,9 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    /** A room is being hosted from this screen's Flutter engine. */
+    private var hosting = false
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // Keeps a hosted room reachable in the background (see HostingService
@@ -23,10 +29,12 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "call_slot/hosting")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "start" -> result.success(
-                        HostingService.start(applicationContext, call.argument<String>("name").orEmpty())
-                    )
+                    "start" -> {
+                        hosting = true
+                        result.success(HostingService.start(applicationContext, call.argument<String>("name").orEmpty()))
+                    }
                     "stop" -> {
+                        hosting = false
                         HostingService.stop(applicationContext)
                         result.success(null)
                     }
@@ -73,6 +81,25 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /**
+     * The app's screen is going for good (swiped away, or closed) while it
+     * hosts a room. The room lived in this screen's Flutter engine, so it's
+     * gone; but Android keeps the process a while, and the Bluetooth plugin
+     * leaves the room's advertising and GATT server running in it. Guests,
+     * and this phone when the app opens again, would find a room that never
+     * answers. Ending the process takes all of that down; the app offers to
+     * resume the room on next launch.
+     */
+    override fun onDestroy() {
+        val wasHosting = hosting
+        super.onDestroy()
+        if (wasHosting && isFinishing && !isChangingConfigurations) {
+            HostingService.stop(applicationContext)
+            // A moment for anything saved to reach the disk.
+            Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 400)
+        }
     }
 
     /** One buzz of [ms] milliseconds. False if this phone can't vibrate. */

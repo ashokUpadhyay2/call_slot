@@ -905,7 +905,9 @@ class _DayCard extends StatelessWidget {
   final Duration clockOffset;
 
   /// The day's meetings as a Gantt chart: a row per person (who they met,
-  /// for a guest), each meeting a bar, over the part of the day they span.
+  /// for a guest), each meeting a bar. Only over the time they took: from
+  /// the start of the first to the end of the last, leaving out any long
+  /// stretch no one met in between ([GanttChart.busyStretches]).
   Widget _chart() {
     final sorted = [...meetings]..sort((a, b) => a.startedAt.compareTo(b.startedAt));
     final byPerson = <String, ({Member member, List<MeetingSpan> spans})>{};
@@ -922,29 +924,12 @@ class _DayCard extends StatelessWidget {
         asked: Duration(minutes: r.minutes),
       ));
     }
-    var from = sorted.first.startedAt;
-    var until = sorted.first.endedAt;
-    for (final r in sorted) {
-      if (r.endedAt.isAfter(until)) until = r.endedAt;
-    }
-    // Out to whole quarter hours, half hours or hours (on this device's
-    // clock), so the clock times beneath line up with the ends.
-    final minutes = until.difference(from).inMinutes;
-    final step = minutes <= 60 ? 15 : (minutes <= 180 ? 30 : 60);
-    DateTime round(DateTime hostTime, {required bool up}) {
-      final local = hostTime.subtract(clockOffset);
-      final midnight = DateTime(local.year, local.month, local.day);
-      final m = local.difference(midnight).inSeconds / 60 / step;
-      return midnight.add(Duration(minutes: (up ? m.ceil() : m.floor()) * step)).add(clockOffset);
-    }
-
-    from = round(from, up: false);
-    until = round(until, up: true);
-    if (!until.isAfter(from)) until = from.add(Duration(minutes: step));
+    final busy = GanttChart.busyStretches([for (final r in byPerson.values) ...r.spans]);
     return GanttChart(
       rows: [for (final r in byPerson.values) GuestTimeline(member: r.member, meetings: r.spans)],
-      from: from,
-      until: until,
+      from: busy.first.from,
+      until: busy.last.until,
+      skip: [for (var i = 1; i < busy.length; i++) (from: busy[i - 1].until, until: busy[i].from)],
       clockOffset: clockOffset,
       selfId: own ? null : selfId,
       visibleRows: 6,

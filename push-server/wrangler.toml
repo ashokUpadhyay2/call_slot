@@ -5,6 +5,7 @@
 #   npx wrangler secret put CALLSLOT_PUSH_KEY             (PUSH_KEY in lib/core/push.dart)
 #   npx wrangler secret put TOPIC_SECRET                  (any long random string)
 #   npx wrangler secret put FCM_SERVICE_ACCOUNT < key.json (Firebase service account key)
+#   npx wrangler d1 migrations apply call-slot-alerts --remote   (the phones table)
 #   npx wrangler deploy
 #   npx wrangler tail                                     (live logs)
 name = "call-slot-alerts"
@@ -16,3 +17,9 @@ FIREBASE_PROJECT = "callslot-e25d3"
 
 [observability]
 enabled = true
+
+# Which phones are on which network (src/store.js, migrations/).
+[[d1_databases]]
+binding = "DB"
+database_name = "call-slot-alerts"
+database_id = "78a5ee50-4a5e-4b5a-b45f-331fa73b21ab"

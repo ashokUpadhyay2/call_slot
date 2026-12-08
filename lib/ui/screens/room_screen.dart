@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
 import '../../app_controller.dart';
+import '../../models/member.dart';
 import '../../models/room_state.dart';
 import '../../net/client_session.dart';
 import '../../net/host_session.dart';
@@ -233,7 +234,30 @@ class _RoomScreenState extends State<RoomScreen> {
     setState(() => _celebrate++);
   }
 
-  void _people() => showGlassSheet(context, builder: (_) => PeopleSheet(session: s));
+  Future<void> _people() async {
+    final m = await showGlassSheet<Member>(context, builder: (_) => PeopleSheet(session: s));
+    if (m != null && mounted) await _someone(m);
+  }
+
+  /// The admin tapped someone: their spot's actions if they're waiting in
+  /// line, otherwise calling them in.
+  Future<void> _someone(Member m, {QueueEntry? met}) async {
+    if (!s.isHost) return;
+    final waiting = s.state?.entryOf(m.id);
+    if (waiting != null && waiting.isWaiting) return _entryActions(waiting);
+    final action = await showGlassSheet<String>(
+      context,
+      builder: (_) => MemberActionsSheet(member: m, session: s, met: met),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'pull':
+        HapticFeedback.mediumImpact();
+        s.send('pull', {'member': m.id});
+      case 'availability':
+        _availability();
+    }
+  }
 
   void _history() {
     // Meeting history is the admin's alone.
@@ -316,7 +340,15 @@ class _RoomScreenState extends State<RoomScreen> {
         builder: (context, _) {
           final st = s.state;
           final Widget body = st == null
-              ? _ConnectingView(session: s, onBack: () => Navigator.of(context).pop())
+              ? _ConnectingView(
+                  session: s,
+                  onBack: () => Navigator.of(context).pop(),
+                  onLeave: () {
+                    // Never got in: nothing to leave behind on the home screen.
+                    AppScope.read(context).leaveSession();
+                    Navigator.of(context).pop();
+                  },
+                )
               : LayoutBuilder(
                   builder: (context, box) => box.maxWidth >= 860 ? _wide(st, box) : _narrow(st, box),
                 );
@@ -392,6 +424,7 @@ class _RoomScreenState extends State<RoomScreen> {
       landingId: _landingId,
       collapsed: app.completedCollapsed,
       onToggle: app.toggleCompletedCollapsed,
+      onTapEntry: s.isHost ? (e) => _someone(e.member, met: e) : null,
     );
   }
 
@@ -616,9 +649,14 @@ class _RoomScreenState extends State<RoomScreen> {
 // -----------------------------------------------------------------------------
 
 class _ConnectingView extends StatelessWidget {
-  const _ConnectingView({required this.session, required this.onBack});
+  const _ConnectingView({required this.session, required this.onBack, required this.onLeave});
   final RoomSession session;
+
+  /// Back to the home screen, still trying to join.
   final VoidCallback onBack;
+
+  /// Gives up on joining.
+  final VoidCallback onLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -660,7 +698,10 @@ class _ConnectingView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  GlassButton(label: 'Back', icon: CupertinoIcons.chevron_back, onTap: onBack),
+                  if (failed)
+                    GlassButton(label: 'Leave', icon: CupertinoIcons.xmark, onTap: onLeave)
+                  else
+                    GlassButton(label: 'Back', icon: CupertinoIcons.chevron_back, onTap: onBack),
                   if (failed && session is ClientSession) ...[
                     const SizedBox(width: 10),
                     PrimaryButton(

@@ -488,6 +488,83 @@ void main() {
     expect((copy.swaps.single.fromName, copy.swaps.single.minutes), ('Dan', 5));
   });
 
+  group('the admin calls someone in', () {
+    test('someone whose meeting ended goes straight back in, for the time they asked last', () {
+      final e = engine();
+      e.apply('ana', {'t': 'join', 'minutes': 20, 'note': 'Q4 goals'}, t0);
+      e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
+      e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, t0.add(min(18)));
+      expect(e.state.active, isNull);
+
+      final r = e.apply('host', {'t': 'pull', 'member': 'ana'}, t0.add(min(25)));
+      expect(r.error, isNull);
+      final a = e.state.active!;
+      expect((a.member.id, a.minutes, a.note, a.startedAt), ('ana', 20, 'Q4 goals', t0.add(min(25))));
+      final ev = r.events.single;
+      expect((ev.kind, ev.targetId, ev.title), ('pulled_in', 'ana', 'Ana was called back in'));
+      // No "you're next" on top of it.
+      expect(r.events.where((x) => x.kind == 'called'), isEmpty);
+    });
+
+    test('someone in the room but not in line starts ahead of anyone waiting', () {
+      final e = engine();
+      e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
+      final r = e.apply('host', {'t': 'pull', 'member': 'cat'}, t0);
+      expect(r.events.single.kind, 'pulled_in');
+      expect(r.events.single.title, 'Cat was called in');
+      expect(e.state.active!.member.id, 'cat');
+      expect(e.state.active!.minutes, RoomEngine.pullDefaultMinutes);
+      expect(e.state.waiting.map((x) => x.member.id), ['ben']);
+    });
+
+    test('during a meeting they go next, and in when it ends', () {
+      final e = engine();
+      e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+      e.apply('ben', {'t': 'join', 'minutes': 10}, t0);
+      e.apply('host', {'t': 'start', 'id': idOf(e, 'ana')}, t0);
+      final r = e.apply('host', {'t': 'pull', 'member': 'cat'}, t0.add(min(2)));
+      expect(r.events.single.kind, 'pulled_next');
+      expect(e.state.active!.member.id, 'ana');
+      expect(e.state.waiting.map((x) => x.member.id), ['cat', 'ben']);
+      e.apply('host', {'t': 'finish', 'id': idOf(e, 'ana')}, t0.add(min(10)));
+      expect(e.state.active!.member.id, 'cat');
+
+      // Someone already waiting is moved up the same way; already next, nothing changes.
+      expect(e.apply('host', {'t': 'pull', 'member': 'ben'}, t0.add(min(11))).changed, isFalse);
+    });
+
+    test('someone waiting in line is started straight away when the admin is free', () {
+      final e = engine();
+      e.apply('ana', {'t': 'join', 'minutes': 10}, t0);
+      e.apply('ben', {'t': 'join', 'minutes': 25}, t0);
+      e.apply('host', {'t': 'pull', 'member': 'ben'}, t0);
+      expect(e.state.active!.member.id, 'ben');
+      expect(e.state.active!.minutes, 25);
+      expect(e.state.waiting.map((x) => x.member.id), ['ana']);
+    });
+
+    test('only within the available time, never past it', () {
+      final e = engine(minutes: 30);
+      e.apply('ana', {'t': 'join', 'minutes': 20}, t0);
+      // 10 minutes are left: Cat's meeting is cut down to fit.
+      e.apply('host', {'t': 'pull', 'member': 'cat'}, t0);
+      expect(e.state.active!.member.id, 'cat');
+      expect(e.state.active!.minutes, 10);
+      expect(e.state.isFull(t0), isTrue);
+      expect(e.apply('host', {'t': 'pull', 'member': 'ben'}, t0).error, contains('booked up'));
+    });
+
+    test('only the admin, only people in the room, never someone already in a meeting', () {
+      final e = engine();
+      expect(e.apply('ana', {'t': 'pull', 'member': 'ben'}, t0).error, isNotNull);
+      expect(e.apply('host', {'t': 'pull', 'member': 'host'}, t0).error, isNotNull);
+      expect(e.apply('host', {'t': 'pull', 'member': 'zed'}, t0).error, contains('not in the room'));
+      e.apply('host', {'t': 'pull', 'member': 'ana'}, t0);
+      expect(e.apply('host', {'t': 'pull', 'member': 'ana'}, t0).error, contains('already in a meeting'));
+      expect(e.state.queue, hasLength(1));
+    });
+  });
+
   test('the admin can remove someone; guests cannot remove others', () {
     final e = engine();
     e.apply('ana', {'t': 'join'}, t0);

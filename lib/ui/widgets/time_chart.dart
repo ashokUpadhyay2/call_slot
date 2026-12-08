@@ -31,6 +31,9 @@ class MeetingSpan {
   Duration get taken => end.difference(start);
 }
 
+/// A stretch of time on a [GanttChart] (host clock).
+typedef TimeStretch = ({DateTime from, DateTime until});
+
 /// One guest's row: their meetings with the admin in this room so far.
 class GuestTimeline {
   const GuestTimeline({required this.member, required this.meetings});
@@ -200,6 +203,7 @@ class GanttChart extends StatefulWidget {
     required this.rows,
     required this.from,
     required this.until,
+    this.skip = const [],
     this.windowEnd,
     this.now,
     this.clockOffset = Duration.zero,
@@ -214,6 +218,11 @@ class GanttChart extends StatefulWidget {
   /// The time shown, left to right (host clock).
   final DateTime from;
   final DateTime until;
+
+  /// Stretches between [from] and [until] that are left out, in order:
+  /// when no one met. A break marks each, so meetings either side of a
+  /// long gap don't crowd into the corners.
+  final List<TimeStretch> skip;
 
   /// Where the admin's available time ended, when meetings ran past it.
   final DateTime? windowEnd;
@@ -236,9 +245,51 @@ class GanttChart extends StatefulWidget {
 
   static const double barHeight = 12;
 
+  /// When [meetings] happened: from the first one's start to the last one's
+  /// end, in stretches split where no one met for a while (more than
+  /// [gap], and more than a sixth of the whole). A stretch of under a
+  /// minute runs on to a minute past its start, for its meetings to show
+  /// against; none starts before its first meeting.
+  static List<TimeStretch> busyStretches(Iterable<MeetingSpan> meetings, {Duration gap = const Duration(minutes: 10)}) {
+    final sorted = [...meetings]..sort((a, b) => a.start.compareTo(b.start));
+    if (sorted.isEmpty) return const [];
+    DateTime endOf(MeetingSpan m) => m.end.isBefore(m.start) ? m.start : m.end;
+    var last = sorted.first.start;
+    for (final m in sorted) {
+      if (endOf(m).isAfter(last)) last = endOf(m);
+    }
+    final span = last.difference(sorted.first.start);
+    final apart = span ~/ 6 > gap ? span ~/ 6 : gap;
+    final busy = <TimeStretch>[];
+    for (final m in sorted) {
+      final end = endOf(m);
+      final prev = busy.lastOrNull;
+      if (prev != null && m.start.difference(prev.until) <= apart) {
+        if (end.isAfter(prev.until)) busy.last = (from: prev.from, until: end);
+      } else {
+        busy.add((from: m.start, until: end));
+      }
+    }
+    const least = Duration(minutes: 1);
+    final out = <TimeStretch>[];
+    for (final s in busy) {
+      final until = s.until.difference(s.from) < least ? s.from.add(least) : s.until;
+      final prev = out.lastOrNull;
+      if (prev != null && !s.from.isAfter(prev.until)) {
+        out.last = (from: prev.from, until: until.isAfter(prev.until) ? until : prev.until);
+      } else {
+        out.add((from: s.from, until: until));
+      }
+    }
+    return out;
+  }
+
   @override
   State<GanttChart> createState() => _GanttChartState();
 }
+
+/// A stretch of the chart's time and where it's drawn.
+typedef _Part = ({DateTime from, DateTime until, double left, double width});
 
 class _GanttChartState extends State<GanttChart> {
   /// The row whose numbers are shown, by member id.
@@ -247,6 +298,15 @@ class _GanttChartState extends State<GanttChart> {
   static const double _rowHeight = 30;
   static const double _labelWidth = 72;
   static const double _axisHeight = 22;
+
+  /// The gap a left-out stretch of time takes up.
+  static const double _breakWidth = 16;
+
+  /// The least a stretch of time between breaks gets, to be readable.
+  static const double _minPartWidth = 60;
+
+  /// Closest two clock times beneath the chart get, centre to centre.
+  static const double _tickSpacing = 52;
 
   /// The rows, when they scroll.
   final ScrollController _rows = ScrollController();
@@ -287,7 +347,15 @@ class _GanttChartState extends State<GanttChart> {
     final start = widget.from;
     final end = widget.until;
     final use24h = MediaQuery.alwaysUse24HourFormatOf(context);
-    final span = max(1, end.difference(start).inSeconds).toDouble();
+    // The time shown, without what's skipped.
+    final kept = <TimeStretch>[];
+    var at = start;
+    for (final g in widget.skip) {
+      if (!g.from.isAfter(at) || !g.until.isAfter(g.from) || !g.until.isBefore(end)) continue;
+      kept.add((from: at, until: g.from));
+      at = g.until;
+    }
+    kept.add((from: at, until: end));
 
     final picked = rows.where((g) => g.member.id == _picked).firstOrNull ??
         rows.where((g) => g.live).firstOrNull ??
@@ -307,8 +375,60 @@ class _GanttChartState extends State<GanttChart> {
           height: plotHeight + _axisHeight,
           child: LayoutBuilder(builder: (context, box) {
             final plotWidth = max(1.0, box.maxWidth - _labelWidth);
-            double x(DateTime t) => _labelWidth + plotWidth * (t.difference(start).inSeconds / span);
-            final ticks = _ticks(start, end, widget.clockOffset, maxTicks: max(2, (plotWidth / 58).floor()));
+            // Each kept stretch gets its share of the width, with a break
+            // between; a short one at least enough to read (at the others'
+            // expense).
+            final room = max(1.0, plotWidth - _breakWidth * (kept.length - 1));
+            int ms(TimeStretch s) => max(1, s.until.difference(s.from).inMilliseconds);
+            final narrow = <int>{};
+            List<double> share() {
+              final restTotal = [for (final (i, s) in kept.indexed) if (!narrow.contains(i)) ms(s)].fold(0, (a, b) => a + b);
+              final restRoom = room - _minPartWidth * narrow.length;
+              return [
+                for (final (i, s) in kept.indexed)
+                  narrow.contains(i) ? _minPartWidth : restRoom * ms(s) / max(1, restTotal),
+              ];
+            }
+
+            var widths = share();
+            while (kept.length > 1 && room > _minPartWidth * kept.length) {
+              final more = [for (final (i, w) in widths.indexed) if (w < _minPartWidth && !narrow.contains(i)) i];
+              if (more.isEmpty) break;
+              narrow.addAll(more);
+              widths = share();
+            }
+            final parts = <_Part>[];
+            var left = _labelWidth;
+            for (final (i, s) in kept.indexed) {
+              parts.add((from: s.from, until: s.until, left: left, width: widths[i]));
+              left += widths[i] + _breakWidth;
+            }
+            double x(DateTime t) {
+              for (final (i, p) in parts.indexed) {
+                // In a skipped stretch: the middle of its break.
+                if (i > 0 && t.isBefore(p.from)) return p.left - _breakWidth / 2;
+                if (!t.isAfter(p.until) || i == parts.length - 1) {
+                  return p.left + p.width * t.difference(p.from).inMilliseconds / max(1, p.until.difference(p.from).inMilliseconds);
+                }
+              }
+              return _labelWidth;
+            }
+
+            // Where the stretch [t] is in is drawn: a bar's ghost or label
+            // stays inside it.
+            ({double left, double right}) partAt(DateTime t) {
+              final p = parts.firstWhere((p) => !t.isAfter(p.until), orElse: () => parts.last);
+              return (left: p.left, right: p.left + p.width);
+            }
+
+            // Clock times: where each stretch starts, then whole times in it.
+            final ticks = <DateTime>[];
+            for (final p in parts) {
+              final whole = _ticks(p.from, p.until, widget.clockOffset, maxTicks: max(1, (p.width / 58).floor()));
+              for (final t in [p.from, ...whole]) {
+                if (ticks.isEmpty || x(t) - x(ticks.last) >= _tickSpacing) ticks.add(t);
+              }
+            }
             final now = widget.now;
             final windowEnd = widget.windowEnd;
             return Stack(
@@ -319,6 +439,8 @@ class _GanttChartState extends State<GanttChart> {
                   child: CustomPaint(
                     painter: _GridPainter(
                       ticks: [for (final t in ticks) x(t)],
+                      breaks: [for (final p in parts.skip(1)) p.left - _breakWidth / 2],
+                      breakWidth: _breakWidth,
                       plotLeft: _labelWidth,
                       plotHeight: plotHeight,
                       windowEnd: windowEnd == null ? null : x(windowEnd),
@@ -352,6 +474,7 @@ class _GanttChartState extends State<GanttChart> {
                                   // Rows draw in one after another (a long list soon catches up).
                                   index: min(i, visible + 2),
                                   x: x,
+                                  partAt: partAt,
                                   plotLeft: _labelWidth,
                                   plotRight: box.maxWidth,
                                   barHeight: GanttChart.barHeight,
@@ -456,6 +579,8 @@ class _GanttChartState extends State<GanttChart> {
 class _GridPainter extends CustomPainter {
   _GridPainter({
     required this.ticks,
+    required this.breaks,
+    required this.breakWidth,
     required this.plotLeft,
     required this.plotHeight,
     required this.windowEnd,
@@ -465,6 +590,10 @@ class _GridPainter extends CustomPainter {
   });
 
   final List<double> ticks;
+
+  /// The middle of each break, where time is skipped.
+  final List<double> breaks;
+  final double breakWidth;
   final double plotLeft;
   final double plotHeight;
   final double? windowEnd;
@@ -480,13 +609,27 @@ class _GridPainter extends CustomPainter {
     for (final x in ticks) {
       canvas.drawLine(Offset(x, 0), Offset(x, plotHeight + 3), hair);
     }
-    canvas.drawLine(
-      Offset(plotLeft, plotHeight),
-      Offset(size.width, plotHeight),
-      Paint()
-        ..color = grid.withValues(alpha: 0.18)
-        ..strokeWidth = 1,
-    );
+    // The baseline, cut at each break, with a pair of slashes there.
+    final base = Paint()
+      ..color = grid.withValues(alpha: 0.18)
+      ..strokeWidth = 1;
+    final slash = Paint()
+      ..color = grid.withValues(alpha: 0.4)
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round;
+    var from = plotLeft;
+    for (final b in breaks) {
+      canvas.drawLine(Offset(from, plotHeight), Offset(b - breakWidth / 2 + 2, plotHeight), base);
+      from = b + breakWidth / 2 - 2;
+      canvas.drawRect(
+        Rect.fromLTRB(b - breakWidth / 2 + 3, 0, b + breakWidth / 2 - 3, plotHeight),
+        Paint()..color = grid.withValues(alpha: 0.035),
+      );
+      for (final dx in const [-2.5, 2.5]) {
+        canvas.drawLine(Offset(b + dx - 2, plotHeight + 4), Offset(b + dx + 2, plotHeight - 4), slash);
+      }
+    }
+    canvas.drawLine(Offset(from, plotHeight), Offset(size.width, plotHeight), base);
     final e = windowEnd;
     if (e != null) {
       canvas.drawRect(Rect.fromLTRB(e, 0, size.width, plotHeight), Paint()..color = over.withValues(alpha: 0.07));
@@ -510,6 +653,8 @@ class _GridPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GridPainter old) =>
       !_listEquals(old.ticks, ticks) ||
+      !_listEquals(old.breaks, breaks) ||
+      old.breakWidth != breakWidth ||
       old.plotLeft != plotLeft ||
       old.plotHeight != plotHeight ||
       old.windowEnd != windowEnd ||
@@ -533,6 +678,7 @@ class _Row extends StatelessWidget {
     required this.row,
     required this.index,
     required this.x,
+    required this.partAt,
     required this.plotLeft,
     required this.plotRight,
     required this.barHeight,
@@ -545,6 +691,9 @@ class _Row extends StatelessWidget {
   final GuestTimeline row;
   final int index;
   final double Function(DateTime t) x;
+
+  /// Where the stretch of time holding [t] is drawn.
+  final ({double left, double right}) Function(DateTime t) partAt;
   final double plotLeft;
   final double plotRight;
   final double barHeight;
@@ -560,11 +709,13 @@ class _Row extends StatelessWidget {
     // The meeting in progress counts up in full ("2m 4s"); finished ones are
     // summed up shorter ("12m").
     final labelText = g.live ? fmtElapsed(g.taken) : _short(g.taken);
-    // On the right of the last bar if it fits, else to the left of it.
+    // On the right of the last bar if it fits, else to the left of it, in
+    // the same stretch of time.
     final labelWidth = labelText.length * 7.4 + 6;
     final lastEnd = max(x(last.end), x(last.start) + 3);
-    final onRight = lastEnd + 5 + labelWidth <= plotRight;
-    final onLeft = !onRight && x(last.start) - 5 - labelWidth >= plotLeft;
+    final part = partAt(last.start);
+    final onRight = lastEnd + 5 + labelWidth <= part.right;
+    final onLeft = !onRight && x(last.start) - 5 - labelWidth >= part.left;
 
     return Semantics(
       button: true,
@@ -615,7 +766,8 @@ class _Row extends StatelessWidget {
                   index: index,
                   left: x(m.start),
                   width: x(m.end) - x(m.start),
-                  askedWidth: x(m.start.add(m.asked)) - x(m.start),
+                  // Not past the end of its stretch of time.
+                  askedWidth: min(x(m.start.add(m.asked)), partAt(m.start).right) - x(m.start),
                   height: barHeight,
                 ),
               if (label && (onRight || onLeft))

@@ -487,6 +487,7 @@ class DiscoveryService extends ChangeNotifier {
       ..meetingWith = a['w'] ?? room.meetingWith
       ..agenda = a['ag'] ?? room.agenda
       ..hostName = a['h'] ?? room.hostName
+      ..hostId = a['hid'] ?? room.hostId
       ..ips = [for (final ip in (a['ip'] ?? '').split(',')) if (ip.trim().isNotEmpty) ip.trim()]
       ..hostname = service.host?.replaceAll(RegExp(r'\.$'), '')
       ..port = service.port

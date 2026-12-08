@@ -303,16 +303,33 @@ object RoomWatch {
         val ctx = context.applicationContext
         if (adminId.isEmpty() || roomId.isEmpty()) return
         val prefs = prefs(ctx)
-        if (!prefs.getBoolean(KEY_ENABLED, false)) return
         val admin = adminTag(adminId)
-        if (admin == prefs.getInt(KEY_SELF, -1) || admin in muted(ctx)) return
+        val skip = when {
+            !prefs.getBoolean(KEY_ENABLED, false) -> "room alerts are off"
+            admin == prefs.getInt(KEY_SELF, -1) -> "it's this phone's own room"
+            admin in muted(ctx) -> "the admin is muted"
+            else -> null
+        }
+        if (skip != null) {
+            Log.i(TAG, "Room alert not shown: $skip")
+            return
+        }
         learn(ctx, admin, adminName)
         val seen = seen(ctx)
         val key = "$admin:${roomTag(roomId)}"
-        if (seen.containsKey(key)) return
+        if (seen.containsKey(key)) {
+            Log.i(TAG, "Room alert not shown: already alerted for this room")
+            return
+        }
         seen[key] = System.currentTimeMillis()
         saveSeen(ctx, seen)
-        if (!appVisible) notify(ctx, admin, adminName.ifBlank { known(ctx).optString(admin.toString()) }, roomName, onWifi = true)
+        if (appVisible) {
+            // The app shows its own.
+            Log.i(TAG, "Room alert not shown: the app is on screen")
+            return
+        }
+        notify(ctx, admin, adminName.ifBlank { known(ctx).optString(admin.toString()) }, roomName, onWifi = true)
+        Log.i(TAG, "Room alert shown")
     }
 
     /** The same tags as lib/core/room_watch.dart (32-bit FNV-1a of the UTF-8 bytes). */

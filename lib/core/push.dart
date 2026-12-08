@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../firebase_options.dart';
 import '../models/member.dart';
@@ -20,10 +21,12 @@ typedef PushedRoom = ({Member admin, String roomId, String roomName});
 /// Unlike everything else in the app they don't need the admin nearby, and
 /// they arrive with Call Slot closed.
 ///
-/// Their main use is room alerts on the same Wi-Fi: each phone listens to its
-/// Wi-Fi's topic ([wifiTopic]), and an admin opening a room
-/// ([announceRoom]) sends a message to theirs, through a small Cloudflare
-/// Worker (push-server/). With the app in the background or closed,
+/// Their main use is room alerts on the same Wi-Fi: each phone tells a small
+/// Cloudflare Worker (push-server/) which Wi-Fi it's on ([wifiTopic]), and
+/// an admin opening a room ([announceRoom]) has it send a message to every
+/// phone there. Straight to each phone by its [installationId], which
+/// arrives in a second or two, and to the Wi-Fi's topic as a backup (topic
+/// messages can take a minute). With the app in the background or closed,
 /// RoomPushService.kt turns that into the same alert as a room seen over
 /// Bluetooth (RoomWatch.kt), one per room whichever comes first.
 ///
@@ -53,6 +56,17 @@ class Push {
 
   static Future<void>? _starting;
 
+  static const _kInstallationId = 'push_fid_v1';
+  static String? _fid;
+  static final StreamController<String> _registered = StreamController.broadcast();
+
+  /// This install's Firebase Installation ID, once Firebase has given it:
+  /// where room alerts are sent straight to. Kept across launches.
+  static String? get installationId => _fid;
+
+  /// [installationId] arriving, or changing.
+  static Stream<String> get registered => _registered.stream;
+
   /// Starts Firebase and registers this phone for pushes. Safe to call more
   /// than once.
   static Future<void> start() => _starting ??= _start();
@@ -67,9 +81,16 @@ class Push {
     }
     _ready = true;
     final messaging = FirebaseMessaging.instance;
-    // This install's Firebase Installation ID: where the Firebase console's
-    // "Send test message" sends to.
-    messaging.onRegistered.listen((fid) => debugPrint('CallSlot: push installation id $fid'));
+    final prefs = await SharedPreferences.getInstance();
+    _fid = prefs.getString(_kInstallationId);
+    // Also where the Firebase console's "Send test message" sends to.
+    messaging.onRegistered.listen((fid) {
+      debugPrint('CallSlot: push installation id $fid');
+      if (fid.isEmpty || fid == _fid) return;
+      _fid = fid;
+      unawaited(prefs.setString(_kInstallationId, fid));
+      _registered.add(fid);
+    });
     FirebaseMessaging.onMessage.listen(_onMessage);
     try {
       await messaging.register();
@@ -129,11 +150,22 @@ class Push {
   /// The topic for the Wi-Fi this phone is on, as the server sees it now (by
   /// the network's public IPv4 address). A network with more than one
   /// internet line has a topic for each and switches between them, so the
-  /// app keeps every one it sees on a Wi-Fi. Null without internet.
-  static Future<String?> wifiTopic() async {
-    final r = await _post('/network', const {});
+  /// app keeps every one it sees on a Wi-Fi: [known], the others seen on
+  /// this one. The server remembers this phone as listening on all of them,
+  /// for rooms opening there to be sent straight to it. Null without
+  /// internet.
+  static Future<String?> wifiTopic({List<String> known = const []}) async {
+    final r = await _post('/network', {'fid': ?_fid, 'topics': known});
     final topic = r?['topic'];
     return topic is String && topic.isNotEmpty ? topic : null;
+  }
+
+  /// Tells the server to stop sending room alerts straight to this phone
+  /// (room alerts off, or signed out). False if it couldn't be reached.
+  static Future<bool> forget() async {
+    final fid = _fid;
+    if (fid == null) return true;
+    return await _post('/forget', {'fid': fid}) != null;
   }
 
   /// Starts hearing about rooms opening on [topic]'s network.
@@ -156,8 +188,8 @@ class Push {
 
   /// Tells everyone listening on this phone's Wi-Fi that [admin] opened a
   /// room: under the topic the request comes from, and [topics] (the others
-  /// seen on this Wi-Fi). Once sent, the topic it came from (for the app to
-  /// keep); null if it wasn't.
+  /// seen on this Wi-Fi); not this phone itself. Once sent, the topic it
+  /// came from (for the app to keep); null if it wasn't.
   static Future<String?> announceRoom({
     required Member admin,
     required String roomId,
@@ -170,6 +202,7 @@ class Push {
       'roomId': roomId,
       'roomName': roomName,
       'topics': topics,
+      'fid': ?_fid,
     });
     final topic = r?['topic'];
     return r?['ok'] == true && topic is String ? topic : null;

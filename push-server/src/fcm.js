@@ -48,20 +48,45 @@ async function accessToken(account) {
   return cached.token;
 }
 
-/**
- * Sends a data message to everyone subscribed to any of [topics] (each phone
- * gets it once): high priority, so it wakes a sleeping phone, and dropped if
- * it can't be delivered within [ttlSeconds].
- */
-export async function sendToTopics({ account, project, topics, data, ttlSeconds }) {
-  const target =
-    topics.length === 1 ? { topic: topics[0] } : { condition: topics.map((t) => `'${t}' in topics`).join(' || ') };
-  const res = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
+async function send(account, project, message) {
+  return fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
     method: 'POST',
     headers: { authorization: `Bearer ${await accessToken(account)}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ message: { ...target, data, android: { priority: 'HIGH', ttl: `${ttlSeconds}s` } } }),
+    body: JSON.stringify({ message }),
   });
+}
+
+/**
+ * Sends a data message to everyone subscribed to any of [topics] (each phone
+ * gets it once), dropped if it can't be delivered within [ttlSeconds].
+ * Topic messages can take a minute to go out, so this is the backup for
+ * [sendToPhone]: normal priority, as it mostly reaches phones that already
+ * have the alert.
+ */
+export async function sendToTopics({ account, project, topics, data, ttlSeconds, priority = 'NORMAL' }) {
+  const target =
+    topics.length === 1 ? { topic: topics[0] } : { condition: topics.map((t) => `'${t}' in topics`).join(' || ') };
+  const res = await send(account, project, { ...target, data, android: { priority, ttl: `${ttlSeconds}s` } });
   if (!res.ok) throw new Error(`FCM: ${res.status} ${await res.text()}`);
+}
+
+/**
+ * Sends a data message straight to one phone, by its Firebase Installation
+ * ID: high priority, so it wakes a sleeping phone, and delivered within a
+ * second or two. 'gone' if Firebase no longer knows the phone.
+ */
+export async function sendToPhone({ account, project, fid, data, ttlSeconds }) {
+  const android = { priority: 'HIGH', ttl: `${ttlSeconds}s` };
+  let res = await send(account, project, { fid, data, android });
+  // The `fid` target is new; `token` takes an installation ID as well.
+  if (res.status === 400 && /fid/i.test(await res.clone().text())) {
+    res = await send(account, project, { token: fid, data, android });
+  }
+  if (res.ok) return 'ok';
+  const text = await res.text();
+  if (res.status === 404 || /UNREGISTERED|not a valid FCM registration/i.test(text)) return 'gone';
+  console.error('FCM direct', res.status, text.slice(0, 300));
+  return 'error';
 }
 
 function pemToDer(pem) {

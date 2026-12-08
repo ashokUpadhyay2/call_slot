@@ -299,6 +299,9 @@ class HostSession extends RoomSession {
                 'w': st.meetingWith,
                 'ag': st.agenda,
                 'h': st.host.name,
+                // Whose room it is, before its details can be read: an
+                // admin's own phone mustn't take it for someone else's.
+                'hid': st.host.id,
                 'ip': addresses.join(','),
                 'v': '$kProtocolVersion',
               },

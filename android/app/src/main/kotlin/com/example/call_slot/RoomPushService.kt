@@ -1,5 +1,6 @@
 package com.example.call_slot
 
+import android.util.Log
 import com.google.firebase.messaging.RemoteMessage
 import io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService
 
@@ -19,6 +20,12 @@ class RoomPushService : FlutterFirebaseMessagingService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         val data = remoteMessage.data
         if (data["kind"] == "room_opened") {
+            // How long it took from the server to here, to tell slow
+            // deliveries apart from ones that never came.
+            val took = data["sentAt"]?.toLongOrNull()?.let { "${System.currentTimeMillis() - it} ms" } ?: "?"
+            val how = if (remoteMessage.from?.startsWith("/topics/") == true) "by topic" else "direct"
+            val priority = if (remoteMessage.priority == RemoteMessage.PRIORITY_HIGH) "high" else "normal"
+            Log.i(TAG, "Room alert pushed $how, $priority priority, after $took")
             RoomWatch.onRoomPushed(
                 applicationContext,
                 adminId = data["adminId"].orEmpty(),
@@ -28,5 +35,9 @@ class RoomPushService : FlutterFirebaseMessagingService() {
             )
         }
         super.onMessageReceived(remoteMessage)
+    }
+
+    private companion object {
+        const val TAG = "CallSlot"
     }
 }

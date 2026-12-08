@@ -411,6 +411,36 @@ void main() {
     }
   });
 
+  test('a guest the admin calls back in hears about it, and their meeting starts', () async {
+    final h = await HostSession.create(self: host, name: 'Standup', advertise: false);
+    final c = guest(ana, [wsUri('127.0.0.1', h.port)]);
+    final events = <RoomEvent>[];
+    c.events.listen(events.add);
+    try {
+      unawaited(c.connect());
+      await until(() => c.status == LinkStatus.live && h.state.online.length == 2);
+      c.send('join', {'minutes': 10});
+      await until(() => h.state.entryOf('ana') != null);
+      h.send('start', {'id': h.state.entryOf('ana')!.id});
+      h.send('finish', {'id': h.state.entryOf('ana')!.id});
+      await until(() => c.state?.completed.length == 1);
+
+      h.send('pull', {'member': 'ana'});
+      await until(() => events.any((e) => e.kind == 'pulled_in'));
+      final e = events.firstWhere((e) => e.kind == 'pulled_in');
+      expect((e.targetId, e.title), ('ana', 'Ana was called back in'));
+      expect(c.state!.active?.member.id, 'ana');
+      expect(c.state!.active?.minutes, 10);
+
+      // A guest can't call anyone in.
+      c.send('pull', {'member': 'ana'});
+      await until(() => events.any((e) => e.isError));
+    } finally {
+      await c.close();
+      await h.close();
+    }
+  });
+
   group('room-alert topics shared on the same Wi-Fi', () {
     String t(String c) => 'wifi-${c * 22}';
 

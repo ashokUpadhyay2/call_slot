@@ -25,6 +25,9 @@ class EngineResult {
 ///  * Guests can trade places with each other, but only when both agree.
 ///    When the queue is full, a guest outside it can ask for someone's slot.
 ///  * When a meeting ends, the next person in line goes straight in.
+///  * The admin can call in anyone in the room who isn't in line (often
+///    someone whose meeting already ended): straight away when no meeting is
+///    in progress, otherwise next (see [pullMinutes]).
 ///  * A meeting running past the time asked for is announced to the admin
 ///    and that guest, again every minute until it ends (see [OverTime]).
 ///  * When the admin's available time runs out with people still in the
@@ -119,6 +122,7 @@ class RoomEngine {
       'join' => _join(actorId, isHost, msg, now),
       'leave' => _leave(actorId, isHost, entry, now),
       'start' => _start(isHost, entry, now),
+      'pull' => _pull(isHost, msg, now),
       'finish' => _finish(actorId, isHost, entry, now),
       'move' => _move(actorId, isHost, entry, msg),
       'edit' => _edit(actorId, isHost, entry, msg, now),
@@ -221,6 +225,66 @@ class RoomEngine {
           queue: [started, ..._state.queue.where((e) => e.id != entry.id)],
         ));
     return EngineResult(changed: true, events: [_started(entry)]);
+  }
+
+  /// How long a meeting the admin calls [memberId] in for lasts: what they
+  /// asked for last time in this room, or [pullDefaultMinutes], cut down to
+  /// the available time nobody has booked. Below [minMinutes] there's no
+  /// room for it. Someone already in line keeps their own time.
+  static int pullMinutes(RoomState st, String memberId, DateTime now) {
+    final current = st.entryOf(memberId);
+    if (current != null) return current.minutes;
+    final last = st.completed.where((e) => e.member.id == memberId).firstOrNull;
+    final want = last?.minutes ?? pullDefaultMinutes;
+    final left = st.minutesLeft(now);
+    return want < left ? want : left;
+  }
+
+  static const int pullDefaultMinutes = 15;
+
+  /// The admin calls someone in the room in (`{'member': id}`): someone not
+  /// in line gets a meeting of [pullMinutes], someone waiting keeps theirs.
+  /// It starts now if no meeting is in progress, or goes first in line.
+  EngineResult _pull(bool isHost, Map<String, dynamic> msg, DateTime now) {
+    if (!isHost) return _err('Only the admin can call someone in.');
+    final id = msg['member'];
+    if (id is! String || id == _state.host.id) return _err('Choose someone in the room to call in.');
+    final member = _member(id);
+    if (member == null) return _err('They’re not in the room right now.');
+    final current = _state.entryOf(id);
+    if (current != null && current.isActive) return _err('${member.firstName} is already in a meeting.');
+    final active = _state.active;
+    final waiting = _state.waiting;
+    if (active != null && current != null && waiting.first.id == current.id) return EngineResult.none;
+    final QueueEntry entry;
+    if (current != null) {
+      entry = current;
+    } else {
+      final minutes = pullMinutes(_state, id, now);
+      if (minutes < minMinutes) {
+        return _err('Your available time is booked up. Extend it to call ${member.firstName} in.');
+      }
+      final last = _state.completed.where((e) => e.member.id == id).firstOrNull;
+      entry = QueueEntry(id: newId(8), member: member, minutes: minutes, note: last?.note ?? '', createdAt: now);
+    }
+    final others = waiting.where((e) => e.id != entry.id);
+    _commit(() => _state = _state.copyWith(
+          queue: active == null
+              ? [entry.copyWith(status: EntryStatus.active, startedAt: now), ...others]
+              : [active, entry, ...others],
+        ));
+    final back = _state.completed.any((e) => e.member.id == id);
+    return EngineResult(changed: true, events: [
+      RoomEvent(
+        kind: active == null ? 'pulled_in' : 'pulled_next',
+        title: '${member.firstName} was called ${back ? 'back ' : ''}in',
+        subtitle: active == null
+            ? 'Meeting ${_with()} now · ${fmtMinutes(entry.minutes)}'
+            : 'Next, after ${active.member.firstName} · ${fmtMinutes(entry.minutes)}',
+        actorId: _state.host.id,
+        targetId: id,
+      ),
+    ]);
   }
 
   RoomEvent _started(QueueEntry e) => RoomEvent(

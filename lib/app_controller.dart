@@ -145,6 +145,9 @@ class AppController extends ChangeNotifier {
     await Push.start();
     if (!Push.ready) return;
     Push.roomOpened.listen(_onRoomPushed);
+    // Firebase gave this install its ID (on the first launch, a moment after
+    // starting): the server can now send room alerts straight to it.
+    Push.registered.listen((_) => unawaited(_syncWifiAlerts(force: true)));
     unawaited(_syncWifiAlerts());
     // Notices a move to another Wi-Fi while the app is open, and the
     // network's other internet addresses (cheap: it only asks the server
@@ -164,12 +167,20 @@ class AppController extends ChangeNotifier {
   DateTime? _wifiCheckedAt;
   bool _syncingWifi = false;
 
+  /// Asked to sync while a sync was running: once more after it, forced if
+  /// any of those asks was.
+  bool? _syncWifiAgain;
+
+  /// Whether the server sends room alerts straight to this phone, as far as
+  /// this run of the app knows (null: not known yet).
+  bool? _sentStraightHere;
+
   /// Changes to the saved Wi-Fi, one at a time.
   Future<void> _wifiChanges = Future.value();
 
-  Future<void> _changeWifi(Future<void> Function() change) {
+  Future<R> _changeWifi<R>(Future<R> Function() change) {
     final done = _wifiChanges.then((_) => change());
-    _wifiChanges = done.catchError((_) {});
+    _wifiChanges = done.then<void>((_) {}, onError: (_) {});
     return done;
   }
 
@@ -225,16 +236,17 @@ class AppController extends ChangeNotifier {
 
   /// [shared] are the topics another phone on this Wi-Fi has seen (see
   /// [WifiTopics]). They only fill free places: what this phone saw itself
-  /// comes first.
-  Future<void> _learnSharedWifiTopics(WifiTopics shared) => _changeWifi(() async {
+  /// comes first. Whether any were new.
+  Future<bool> _learnSharedWifiTopics(WifiTopics shared) => _changeWifi(() async {
         final lan = await _currentLan();
-        if (lan == null || !sameLan(lan, shared.lan)) return;
+        if (lan == null || !sameLan(lan, shared.lan)) return false;
         final old = _savedWifi;
         final had = old != null && old.lan == lan ? old.topics : const <String>[];
         final room = _maxWifiTopics - had.length;
         final extra = shared.topics.where((t) => !had.contains(t)).take(room < 0 ? 0 : room).toList();
-        if (extra.isEmpty) return;
+        if (extra.isEmpty) return false;
         await _keepWifiTopics(lan, [...extra, ...had], old: had);
+        return true;
       });
 
   /// Whether [shared] has nothing this phone could still take in.
@@ -267,33 +279,55 @@ class AppController extends ChangeNotifier {
   /// where the rooms are. Stops listening when room alerts are off or no one
   /// is signed in.
   Future<void> _syncWifiAlerts({bool force = false}) async {
-    if (!Push.ready || _syncingWifi) return;
+    if (!Push.ready) return;
+    if (_syncingWifi) {
+      // Something changed mid-sync (e.g. Firebase gave this install its ID):
+      // sync again once this one's done, rather than miss it.
+      _syncWifiAgain = force || (_syncWifiAgain ?? false);
+      return;
+    }
     _syncingWifi = true;
     try {
-      final listening = signedIn && roomAlertsOn;
-      await _changeWifi(() async {
-        final saved = _savedWifi;
-        if (saved != null && saved.listening != listening) {
-          await _saveWifi(saved.lan, saved.topics, listening: listening);
-        }
-      });
-      if (!listening) {
-        _wifiCheckedAt = null;
-        return;
+      var forced = force;
+      while (true) {
+        await _syncWifiOnce(force: forced);
+        final again = _syncWifiAgain;
+        if (again == null) break;
+        _syncWifiAgain = null;
+        forced = again;
       }
-      final lan = await _currentLan();
-      if (lan == null) return;
-      final checked = _wifiCheckedAt;
-      final fresh = checked != null && DateTime.now().difference(checked) < const Duration(minutes: 10);
-      if (!force && fresh && lan == _wifiCheckedOn) return;
-      final topic = await Push.wifiTopic();
-      if (topic == null) return;
-      await _learnWifiTopic(lan, topic);
-      _wifiCheckedOn = lan;
-      _wifiCheckedAt = DateTime.now();
     } finally {
       _syncingWifi = false;
     }
+  }
+
+  Future<void> _syncWifiOnce({required bool force}) async {
+    final listening = signedIn && roomAlertsOn;
+    await _changeWifi(() async {
+      final saved = _savedWifi;
+      if (saved != null && saved.listening != listening) {
+        await _saveWifi(saved.lan, saved.topics, listening: listening);
+      }
+    });
+    if (!listening) {
+      _wifiCheckedAt = null;
+      // Nothing straight to this phone any more either.
+      if (_sentStraightHere != false && await Push.forget()) _sentStraightHere = false;
+      return;
+    }
+    final lan = await _currentLan();
+    if (lan == null) return;
+    final checked = _wifiCheckedAt;
+    final fresh = checked != null && DateTime.now().difference(checked) < const Duration(minutes: 10);
+    if (!force && fresh && lan == _wifiCheckedOn) return;
+    final saved = _savedWifi;
+    // The server remembers this phone on every topic of this Wi-Fi.
+    final topic = await Push.wifiTopic(known: saved != null && saved.lan == lan ? saved.topics : const []);
+    if (topic == null) return;
+    _sentStraightHere = Push.installationId != null;
+    await _learnWifiTopic(lan, topic);
+    _wifiCheckedOn = lan;
+    _wifiCheckedAt = DateTime.now();
   }
 
   /// A room opened on this Wi-Fi while the app is on screen: the same
@@ -739,8 +773,21 @@ class AppController extends ChangeNotifier {
   /// Room-alert topics from another phone on this Wi-Fi: an admin's room
   /// this phone can see, or a guest in this phone's room.
   void _onSharedWifiTopics(WifiTopics shared) {
-    if (Push.ready && !_knowsAll(shared)) unawaited(_learnSharedWifiTopics(shared));
+    if (!Push.ready || _knowsAll(shared)) return;
+    unawaited(_learnSharedWifiTopics(shared).then((added) {
+      // For the server too, so rooms are sent straight here through them.
+      if (added) unawaited(_syncWifiAlerts(force: true));
+    }));
   }
+
+  /// Whether [room] is this admin's own: the one being hosted, or the one
+  /// left open when the app closed (see [resumableRoom]), which can still
+  /// be advertised for a while though no one answers. Never someone else's
+  /// room to join as a guest.
+  bool isOwnRoom(DiscoveredRoom room) =>
+      room.hostId == _memberId ||
+      (_resumableRoom != null && room.id == _resumableRoom!.id) ||
+      (_session is HostSession && room.id == _session!.roomId);
 
   Future<void> discardResumable() async {
     _resumableRoom = null;

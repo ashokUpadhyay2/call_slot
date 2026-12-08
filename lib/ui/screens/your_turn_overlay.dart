@@ -146,7 +146,10 @@ class _YourTurnOverlayState extends State<_YourTurnOverlay> {
                           .shimmer(duration: 1500.ms, color: Colors.white),
                       const SizedBox(height: 10),
                       Text(
-                        '$with_ is ready for you.\nHead in now — your meeting has started.',
+                        // Called back in by the admin after a meeting already.
+                        (st?.completed.any((e) => e.member.id == s.selfId) ?? false)
+                            ? '$with_ called you back in.\nHead in now — your meeting has started.'
+                            : '$with_ is ready for you.\nHead in now — your meeting has started.',
                         textAlign: TextAlign.center,
                         style: T.body.copyWith(fontSize: 17, color: Palette.mint.withValues(alpha: 0.8)),
                       ).animate(delay: 250.ms).fadeIn(duration: 500.ms).moveY(begin: 10, end: 0),

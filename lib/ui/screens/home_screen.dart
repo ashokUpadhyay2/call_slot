@@ -106,6 +106,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final app = AppScope.read(context);
     final origin = _centerOf(cardContext);
     final current = app.session;
+    // The admin's own room, left open when the app closed: theirs to
+    // resume, not to join as a guest.
+    final resumable = app.resumableRoom;
+    if (app.isAdmin && current == null && resumable != null && app.isOwnRoom(room)) {
+      await _resume(cardContext, resumable);
+      return;
+    }
     if (current != null &&
         current.roomId == room.id &&
         current.status != LinkStatus.ended) {
@@ -356,11 +363,13 @@ class _HomeScreenState extends State<HomeScreen> {
               listenable: app.discovery,
               builder: (context, _) {
                 final admin = app.isAdmin;
-                // An admin's own room is in the card at the top; the list is
-                // other admins' rooms, and only when there are some.
+                // An admin's own room is in the card at the top (also one
+                // left open when the app closed, still advertised for a
+                // moment); the list is other admins' rooms, and only when
+                // there are some.
                 final rooms = [
                   for (final r in app.discovery.rooms)
-                    if (!admin || (r.hostId != app.profile!.id && r.id != app.session?.roomId)) r,
+                    if (!admin || (!app.isOwnRoom(r) && r.id != app.session?.roomId)) r,
                 ];
                 if (admin && rooms.isEmpty) return const SliverToBoxAdapter();
                 // Side by side where there's space (tablets); each card only

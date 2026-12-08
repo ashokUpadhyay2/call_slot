@@ -1073,7 +1073,11 @@ class CompletedCard extends StatelessWidget {
     this.landingId,
     this.collapsed = false,
     this.onToggle,
+    this.onTapEntry,
   });
+
+  /// The admin tapped someone's finished meeting (to call them back in).
+  final void Function(QueueEntry entry)? onTapEntry;
 
   /// Only the header is showing.
   final bool collapsed;
@@ -1210,11 +1214,20 @@ class CompletedCard extends StatelessWidget {
         ],
       ),
     );
-    if (e.id != landingId) return KeyedSubtree(key: ValueKey(e.id), child: row);
+    final tap = onTapEntry;
+    final tappable = tap == null
+        ? row
+        : Pressable(
+            onTap: () => tap(e),
+            pressedScale: 0.97,
+            // Hit target for the whole row, not just its text.
+            child: ColoredBox(color: const Color(0x00000000), child: row),
+          );
+    if (e.id != landingId) return KeyedSubtree(key: ValueKey(e.id), child: tappable);
     // Appears as the flying card touches down, then glows for a moment.
     return KeyedSubtree(
       key: ValueKey(e.id),
-      child: row
+      child: tappable
           .animate()
           .fadeIn(delay: 720.ms, duration: 260.ms)
           .scaleXY(begin: 0.92, end: 1, delay: 720.ms, duration: 420.ms, curve: Curves.easeOutBack)
@@ -1394,17 +1407,8 @@ class RoomDock extends StatelessWidget {
                 onTap: () => session.send('start', {'id': next.id}),
               ),
             ),
-            if (st.waiting.length > 1) ...[
-              const SizedBox(width: 8),
-              Semantics(
-                label: 'Skip ${next.member.firstName} for now',
-                child: GlassIconButton(
-                  icon: CupertinoIcons.forward_fill,
-                  size: 58,
-                  onTap: () => session.send('move', {'id': next.id, 'delta': 1}),
-                ),
-              ),
-            ],
+            // No skipping ahead from here: the order is the guests' to
+            // change, by swapping slots among themselves.
             const SizedBox(width: 8),
             Semantics(
               label: 'Invite guests',

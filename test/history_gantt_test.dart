@@ -56,9 +56,12 @@ void main() {
     expect(latest.rows.first.meetings, hasLength(2));
     expect(latest.rows.first.taken, const Duration(minutes: 30));
     expect(latest.rows.first.asked, const Duration(minutes: 30));
-    // 10:00 to 11:08, out to whole half hours.
+    // From the first meeting's start to the last one's end, nothing either
+    // side; the 20 minutes no one met in between are left out.
     expect(latest.from, at(10, 0));
-    expect(latest.until, at(11, 30));
+    expect(latest.until, at(11, 8));
+    expect(latest.skip, [(from: at(10, 40), until: at(11, 0))]);
+    expect(find.text('10:00 AM'), findsOneWidget);
     expect(latest.now, isNull); // nothing live in history
     // The last row's numbers are shown to start with.
     expect(find.textContaining('took 15m'), findsOneWidget);
@@ -78,5 +81,41 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     expect(find.byType(GanttChart), findsNothing);
     expect(find.text('10:25 AM'), findsOneWidget);
+  });
+
+  group('the chart covers only the time meetings took', () {
+    final day = DateTime(2026, 12, 5);
+    DateTime at(int h, int m, [int s = 0]) => day.add(Duration(hours: h, minutes: m, seconds: s));
+    MeetingSpan span(String id, DateTime start, Duration took, {int asked = 15}) =>
+        MeetingSpan(id: id, start: start, end: start.add(took), asked: Duration(minutes: asked));
+
+    test('one quick meeting long before the rest gets a short stretch of its own', () {
+      final busy = GanttChart.busyStretches([
+        span('a', at(12, 26), const Duration(seconds: 10)),
+        span('b', at(13, 0), const Duration(minutes: 4)),
+        span('c', at(13, 5), const Duration(seconds: 20)),
+        span('d', at(13, 9), const Duration(minutes: 1)),
+      ]);
+      expect(busy, hasLength(2));
+      // Starting with the meeting, not before it; long enough to see.
+      expect(busy[0].from, at(12, 26));
+      expect(busy[0].until.difference(busy[0].from), greaterThanOrEqualTo(const Duration(minutes: 1)));
+      expect(busy[0].until.isBefore(at(12, 30)), isTrue);
+      expect(busy[1], (from: at(13, 0), until: at(13, 10)));
+    });
+
+    test('short gaps stay in, a gap long next to the day is left out', () {
+      expect(GanttChart.busyStretches([
+        span('a', at(9, 0), const Duration(minutes: 30)),
+        span('b', at(9, 45), const Duration(minutes: 30)), // 15 minutes later
+        span('c', at(16, 0), const Duration(minutes: 30)),
+      ]), [(from: at(9, 0), until: at(10, 15)), (from: at(16, 0), until: at(16, 30))]);
+      // Over a long day, a 15-minute gap is nothing to leave out.
+      expect(GanttChart.busyStretches([
+        span('a', at(9, 0), const Duration(hours: 3)),
+        span('b', at(12, 15), const Duration(hours: 3)),
+      ]), [(from: at(9, 0), until: at(15, 15))]);
+      expect(GanttChart.busyStretches(const []), isEmpty);
+    });
   });
 }

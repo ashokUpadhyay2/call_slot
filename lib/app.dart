@@ -390,8 +390,19 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
         n.show(Alert.spot, e.title, e.subtitle);
       case 'swapped_in':
         n.show(Alert.spot, 'You’re in the queue', e.subtitle);
+      case 'pulled_in':
+        n.show(Alert.turn, _calledIn(s), '$with_ is ready for you. Head in now.');
+      case 'pulled_next':
+        n.show(Alert.turn, _calledIn(s), 'You’re next: $with_ will see you as soon as the current meeting ends.');
     }
   }
+
+  /// What a guest the admin called in is told: "back in" after a meeting
+  /// in this room already.
+  static String _calledIn(RoomSession s) =>
+      (s.state?.completed.any((e) => e.member.id == s.selfId) ?? false)
+          ? 'You’ve been called back in'
+          : 'You’ve been called in';
 
   void _onEvent(RoomEvent e) {
     final s = c.session;
@@ -412,7 +423,8 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
     final sfx = switch (e.kind) {
       'joined' when mine || s.isHost => Sfx.queued,
       'swapped_in' when aboutMe || s.isHost => Sfx.queued,
-      'started' when aboutMe || s.isHost => Sfx.started,
+      'started' || 'pulled_in' when aboutMe || s.isHost => Sfx.started,
+      'pulled_next' when aboutMe || s.isHost => Sfx.queued,
       'finished' when aboutMe || s.isHost => Sfx.ended,
       _ => null,
     };
@@ -426,7 +438,17 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
       case 'swap_request':
         return;
       // The full-screen "You're up!" handles this.
-      case 'started' when aboutMe:
+      case 'started' || 'pulled_in' when aboutMe:
+        return;
+      case 'pulled_next' when aboutMe:
+        final st = s.state;
+        Island.show(
+          rootOverlay,
+          title: _calledIn(s),
+          subtitle: 'You’re next: ${st == null ? 'the admin' : meetingLabel(st)} will see you after the current meeting',
+          icon: CupertinoIcons.sparkles,
+          hold: const Duration(seconds: 5),
+        );
         return;
       case 'swapped_in' when aboutMe:
         Island.show(
@@ -455,7 +477,8 @@ class _CallSlotAppState extends State<CallSlotApp> with WidgetsBindingObserver {
   static IconData _eventIcon(String kind) => switch (kind) {
         'joined' => CupertinoIcons.person_badge_plus_fill,
         'left' || 'removed' => CupertinoIcons.person_badge_minus_fill,
-        'started' => CupertinoIcons.phone_fill,
+        'started' || 'pulled_in' => CupertinoIcons.phone_fill,
+        'pulled_next' => CupertinoIcons.person_badge_plus_fill,
         'finished' => CupertinoIcons.checkmark_alt,
         'moved' || 'swapped' => CupertinoIcons.arrow_up_arrow_down,
         'swapped_in' => CupertinoIcons.arrow_right_arrow_left,
